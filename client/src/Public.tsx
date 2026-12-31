@@ -138,7 +138,7 @@ export function Public({ section }: { section: string }) {
                 src="/collection.png"
                 width={1254}
                 height={1254}
-                alt="Collector carrying sorted cardboard and bottles"
+                alt="Recycling bins for bottles, mixed recyclables and cardboard surrounded by greenery"
                 priority
               />
               <div className="absolute bottom-5 -left-3 sm:-left-7 rounded-2xl bg-white p-4 flex gap-3 shadow-lg items-center">

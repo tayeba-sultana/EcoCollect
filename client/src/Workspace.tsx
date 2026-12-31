@@ -5,12 +5,12 @@ import {
   Bell,
   ClipboardList,
   LayoutDashboard,
-  UserCircle,
+  Settings,
   MapPin,
   Recycle,
   PlusCircle,
   Wallet,
-  Users,
+  BriefcaseBusiness,
   Factory,
   Boxes,
 } from "lucide-react";
@@ -62,10 +62,10 @@ function Side({ user }: { user: User }) {
     recycling: Recycle,
     categories: Boxes,
     areas: MapPin,
-    operators: Users,
+    operators: BriefcaseBusiness,
     centers: Factory,
     notifications: Bell,
-    profile: UserCircle,
+    profile: Settings,
   };
   const visible = [
     "dashboard",
