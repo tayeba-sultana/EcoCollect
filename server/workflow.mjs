@@ -1,0 +1,210 @@
+import mongoose from "mongoose";
+import { z } from "zod";
+import { Router } from "express";
+import { allow, scope } from "./auth.mjs";
+import {
+  Request,
+  Category,
+  Area,
+  Center,
+  Recycling,
+  Payment,
+  Operator,
+  Notification,
+} from "./models.mjs";
+import {
+  check,
+  id,
+  address,
+  grams,
+  lines,
+  transitions,
+  fee,
+  reconcile,
+} from "./domain.mjs";
+export const workflow = Router();
+const transaction = (fn) => async (req, res) => {
+  const result = await mongoose.connection.transaction((session) =>
+    fn(req, session),
+  );
+  res.status(req.method === "POST" ? 201 : 200).json(result);
+};
+async function record(request, actor, session) {
+  request.history.push({
+    status: request.status,
+    actor: actor._id,
+    at: new Date(),
+  });
+  await request.save({ session });
+  const recipients = [request.customer, request.operator].filter(Boolean);
+  await Notification.insertMany(
+    recipients.map((recipient) => ({
+      recipient,
+      request: request._id,
+      message: "Collection " + request.status,
+    })),
+    { session },
+  );
+  return request;
+}
+workflow.post(
+  "/requests",
+  allow("customer"),
+  transaction(async ({ actor, body }, session) => {
+    const input = z
+      .strictObject({ area: id, address, items: lines("estimatedGrams") })
+      .parse(body);
+    check(
+      await Area.exists({ _id: input.area, active: true }).session(session),
+      400,
+      "Invalid service area",
+    );
+    const categories = await Category.find({
+      _id: { $in: input.items.map((x) => x.category) },
+      active: true,
+    }).session(session);
+    const items = input.items.map((x) => {
+      const cat = categories.find((c) => c.id === x.category);
+      check(cat, 400, "Invalid waste category");
+      return { ...x, name: cat.name, pricePerKg: cat.pricePerKg };
+    });
+    return record(
+      new Request({
+        ...input,
+        customer: actor._id,
+        items,
+        estimatedFee: fee(items, "estimatedGrams"),
+      }),
+      actor,
+      session,
+    );
+  }),
+);
+async function owned(req, session) {
+  const request = await Request.findOne({
+    _id: id.parse(req.params.id),
+    ...scope(req.actor),
+  }).session(session);
+  check(request, 404, "Request not found");
+  return request;
+}
+const extra = {
+  APPROVED: { operator: id },
+  SCHEDULED: {
+    scheduledAt: z.iso
+      .datetime({ offset: true })
+      .transform((x) => new Date(x))
+      .refine((x) => x > new Date(), "Choose a future time"),
+  },
+  AWAITING_PAYMENT: { items: lines("actualGrams") },
+  REJECTED: { reason: address },
+  CANCELLED: { reason: address },
+  PAID: { reference: z.string().trim().min(3).max(100) },
+};
+workflow.patch(
+  "/requests/:id/status",
+  transaction(async (req, session) => {
+    const { actor, body } = req;
+    const request = await owned(req, session);
+    const status = z.enum(Object.keys(transitions)).parse(body?.status);
+    const role = transitions[request.status][status];
+    check(role, 409, "Invalid status transition");
+    check(
+      actor.role === role || (status === "CANCELLED" && actor.role === "admin"),
+      403,
+      "Access denied",
+    );
+    const data = z
+      .strictObject({ status: z.literal(status), ...extra[status] })
+      .parse(body);
+    if (status === "APPROVED") {
+      await assign(request, data.operator, session);
+    }
+    if (data.reason) request.reason = data.reason;
+    if (data.scheduledAt) request.scheduledAt = data.scheduledAt;
+    if (status === "AWAITING_PAYMENT") {
+      reconcile(request.items, data.items);
+      request.finalFee = fee(request.items, "actualGrams");
+    }
+    if (status === "PAID") {
+      await new Payment({
+        customer: request.customer,
+        operator: request.operator,
+        request: request._id,
+        amount: request.finalFee,
+        confirmedBy: actor._id,
+        reference: data.reference,
+      }).save({ session });
+    }
+    request.status = status;
+    return record(request, actor, session);
+  }),
+);
+async function assign(request, user, session) {
+  check(
+    await Operator.exists({ user, active: true, areas: request.area }).session(
+      session,
+    ),
+    400,
+    "Operator unavailable in area",
+  );
+  request.operator = user;
+}
+workflow.patch(
+  "/requests/:id/assignment",
+  allow("admin"),
+  transaction(async (req, session) => {
+    const request = await owned(req, session);
+    check(
+      [
+        "APPROVED",
+        "SCHEDULED",
+        "COLLECTED",
+        "AWAITING_PAYMENT",
+        "PAID",
+      ].includes(request.status),
+      409,
+      "Cannot reassign",
+    );
+    const { operator } = z.strictObject({ operator: id }).parse(req.body);
+    await assign(request, operator, session);
+    return record(request, req.actor, session);
+  }),
+);
+workflow.post(
+  "/requests/:id/recycling",
+  allow("operator"),
+  transaction(async (req, session) => {
+    const request = await owned(req, session);
+    check(
+      ["PAID", "COMPLETED"].includes(request.status),
+      409,
+      "Payment required",
+    );
+    const input = z
+      .strictObject({ category: id, center: id, grams })
+      .parse(req.body);
+    const line = request.items.find(
+      (x) => String(x.category) === input.category,
+    );
+    check(
+      line && line.recycledGrams + input.grams <= line.actualGrams,
+      400,
+      "Invalid category or quantity",
+    );
+    check(
+      await Center.exists({ _id: input.center, active: true }).session(session),
+      400,
+      "Invalid center",
+    );
+    line.recycledGrams += input.grams;
+    await request.save({ session });
+    return new Recycling({
+      categoryName: line.name,
+      ...input,
+      customer: request.customer,
+      operator: request.operator,
+      request: request._id,
+    }).save({ session });
+  }),
+);

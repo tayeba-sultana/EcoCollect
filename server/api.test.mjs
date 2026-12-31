@@ -1,0 +1,183 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { MongoMemoryReplSet } from "mongodb-memory-server-core";
+import mongoose from "mongoose";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+test("authenticated collection lifecycle and authorization", async (t) => {
+  process.env.MONGOMS_DOWNLOAD_DIR ??= join(tmpdir(), "eco-mongodb");
+  const rs = await MongoMemoryReplSet.create({
+    binary: { version: "8.0.16" },
+    replSet: { count: 1 },
+  });
+  let server;
+  t.after(async () => {
+    server?.close();
+    await mongoose.disconnect();
+    await rs.stop();
+  });
+  const password = randomBytes(24).toString("hex");
+  const origin = "http://localhost:3000";
+  Object.assign(process.env, {
+    NODE_ENV: "test",
+    MONGODB_URI: rs.getUri("test"),
+    BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+    BETTER_AUTH_URL: "http://localhost:5000",
+    CLIENT_ORIGIN: origin,
+    GOOGLE_CLIENT_ID: "test",
+    GOOGLE_CLIENT_SECRET: password,
+    ADMIN_EMAIL: "admin@example.com",
+    ADMIN_PASSWORD: password,
+  });
+  const { default: app } = await import("./index.mjs");
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const base = "http://127.0.0.1:" + server.address().port;
+  async function call(
+    path,
+    token,
+    body,
+    expected = 200,
+    method = body ? "POST" : "GET",
+    cookie,
+  ) {
+    const response = await fetch(base + path, {
+      method,
+      headers: {
+        origin,
+        "content-type": "application/json",
+        ...(cookie ? { cookie } : {}),
+        ...(token ? { authorization: "Bearer " + token } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(
+      response.status,
+      expected,
+      path + " " + (data.error ?? data.message ?? response.status),
+    );
+    if (path.includes("sign-in"))
+      return response.headers
+        .getSetCookie()
+        .map((c) => c.split(";")[0])
+        .join("; ");
+    return data;
+  }
+  async function login(email) {
+    const cookie = await call("/api/auth/sign-in/email", null, {
+      email,
+      password,
+    });
+    if (email === "customer@example.com")
+      await call(
+        "/api/auth/update-user",
+        null,
+        { role: "admin" },
+        400,
+        "POST",
+        cookie,
+      );
+    const { token } = await call(
+      "/api/auth/token",
+      null,
+      undefined,
+      200,
+      "GET",
+      cookie,
+    );
+    assert.ok(token);
+    return token;
+  }
+  await call("/health");
+  await call("/api/dashboard", "invalid", undefined, 401);
+  for (const args of [[], ["admin"]])
+    execFileSync(process.execPath, ["seed.mjs", ...args]);
+  const admin = await login(process.env.ADMIN_EMAIL);
+  const register = async (email) => {
+    const result = await call("/api/auth/sign-up/email", null, {
+      email,
+      password,
+      name: "Tester",
+      role: "admin",
+    });
+    assert.equal(result.user.role, "customer");
+    return login(email);
+  };
+  const customer = await register("customer@example.com");
+  const other = await register("another@example.com");
+  const area = (await call("/api/areas?q=Mir", customer)).data[0]._id;
+  const center = (await call("/api/centers", customer)).data[0]._id;
+  const cats = (
+    await call("/api/categories?sort=name&order=asc&limit=2", customer)
+  ).data;
+  const items = cats.map((c) => ({ category: c._id, estimatedGrams: 1000 }));
+  const staff = {
+    name: "Driver",
+    email: "driver@example.com",
+    password,
+    areas: [area],
+  };
+  await call("/api/operators", customer, staff, 403);
+  const profile = await call("/api/operators", admin, staff, 201);
+  const operator = await login(staff.email);
+  const create = () =>
+    call("/api/requests", customer, { area, items, address: "House 1" }, 201);
+  const request = await create();
+  assert.equal(request.estimatedFee, 1500);
+  const path = "/api/requests/" + request._id;
+  await call(path, other, undefined, 404);
+  await call(path, operator, undefined, 404);
+  await call(
+    "/api/categories/" + cats[0]._id,
+    admin,
+    { pricePerKg: 123 },
+    200,
+    "PATCH",
+  );
+  const change = (token, status, extra = {}, expected = 200) =>
+    call(path + "/status", token, { status, ...extra }, expected, "PATCH");
+  await change(customer, "APPROVED", { operator: profile.user }, 403);
+  await change(admin, "APPROVED", { operator: profile.user });
+  await change(operator, "COLLECTED", {}, 409);
+  await change(operator, "SCHEDULED", {
+    scheduledAt: new Date(Date.now() + 3600000).toISOString(),
+  });
+  await change(operator, "COLLECTED");
+  const billed = await change(operator, "AWAITING_PAYMENT", {
+    items: items.map(({ category }) => ({ category, actualGrams: 500 })),
+  });
+  assert.equal(billed.finalFee, 750);
+  await change(customer, "PAID", { reference: "cash-1" }, 403);
+  await change(admin, "PAID", { reference: "cash-1" });
+  await change(admin, "PAID", { reference: "cash-1" }, 409);
+  await change(operator, "COMPLETED");
+  const recycle = { category: cats[0]._id, center, grams: 300 };
+  await call(path + "/recycling", operator, recycle, 201);
+  await call(path + "/recycling", operator, recycle, 400);
+  for (const token of [admin, customer, operator])
+    assert.equal((await call("/api/dashboard", token)).payments.total, 750);
+  assert.equal((await call("/api/payments", other)).total, 0);
+  await call(
+    "/api/operators/" + profile._id,
+    admin,
+    { active: false },
+    200,
+    "PATCH",
+  );
+  await call("/api/dashboard", operator, undefined, 403);
+  for (const [token, status] of [
+    [customer, "CANCELLED"],
+    [admin, "REJECTED"],
+  ]) {
+    await call(
+      "/api/requests/" + (await create())._id + "/status",
+      token,
+      { status, reason: "Test reason" },
+      200,
+      "PATCH",
+    );
+  }
+});
