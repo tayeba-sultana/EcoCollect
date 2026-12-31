@@ -1,0 +1,217 @@
+"use client";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useState, type ReactNode } from "react";
+import { Leaf, Menu, X, MessageCircle, Send, ChevronDown } from "lucide-react";
+import { Toaster } from "sonner";
+import { api, useSession, root, home, clear, useAction } from "./core";
+const links = [
+  ["/", "Home"],
+  ["/services", "Services"],
+  ["/waste-categories", "Waste categories"],
+  ["/about", "About us"],
+  ["/#faq", "FAQ"],
+];
+function Brand() {
+  return (
+    <Link
+      href="/"
+      className="flex items-center gap-2 font-extrabold text-2xl tracking-tighter"
+    >
+      <span className="brand">
+        <Leaf />
+      </span>
+      EcoCollect
+    </Link>
+  );
+}
+export default function Shell({ children }: { children: ReactNode }) {
+  const router = useRouter(),
+    path = usePathname(),
+    { data, isLoading, mutate } = useSession(),
+    user = data?.user;
+  const [open, set] = useState(false),
+    { run } = useAction();
+  const dashboard = /^\/(admin|dashboard|operator)(\/|$)/.test(path);
+  return (
+    <>
+      <Toaster richColors position="top-center" />
+      <header>
+        <div className="wrap flex items-center justify-between h-19">
+          <Brand />
+          <nav
+            className={open ? "nav expanded" : "nav"}
+            onClick={() => set(false)}
+          >
+            {links.map(([url, label]) => (
+              <Link
+                key={url}
+                className={path === url ? "selected" : ""}
+                href={url}
+              >
+                {label}
+              </Link>
+            ))}
+          </nav>
+          <div className="flex items-center gap-3">
+            {isLoading ? (
+              <div className="skeleton w-20 h-9" />
+            ) : user ? (
+              <details key={path} className="relative">
+                <summary className="secondary cursor-pointer">
+                  {user.name.split(" ")[0]} <ChevronDown size={15} />
+                </summary>
+                <div className="panel absolute right-0 grid gap-4 w-48">
+                  <Link href={home(user)}>Dashboard</Link>
+                  <Link href={root(user) + "/profile"}>Profile</Link>
+                  <button
+                    onClick={() =>
+                      run(async () => {
+                        await api("/auth/sign-out", {});
+                        clear();
+                        await mutate(null, false);
+                        router.replace("/");
+                      }, "")
+                    }
+                  >
+                    Sign out
+                  </button>
+                </div>
+              </details>
+            ) : (
+              <>
+                <Link className="font-bold text-sm" href="/login">
+                  Log in
+                </Link>
+                <Link className="action max-sm:hidden!" href="/register">
+                  Get started
+                </Link>
+              </>
+            )}
+            <button
+              aria-label="Toggle menu"
+              className="lg:hidden"
+              onClick={() => set(!open)}
+            >
+              {open ? <X /> : <Menu />}
+            </button>
+          </div>
+        </div>
+      </header>
+      {children}
+      {!dashboard && (
+        <footer>
+          <div className="wrap grid gap-10 sm:grid-cols-3">
+            <div>
+              <Brand />
+              <p>
+                Doorstep collection and recycling, from pickup to processing.
+              </p>
+            </div>
+            <div className="grid gap-2">
+              {links.map(([url, label]) => (
+                <Link key={url} href={url}>
+                  {label}
+                </Link>
+              ))}
+            </div>
+            <div className="grid gap-2 content-start">
+              <Link href="/privacy">Privacy policy</Link>
+              <Link href="/terms">Terms of use</Link>
+              <Link href={user ? home(user) : "/login"}>My account</Link>
+            </div>
+          </div>
+          <div className="wrap mt-10 border-t border-white/20 pt-5">
+            © {new Date().getFullYear()} EcoCollect
+          </div>
+        </footer>
+      )}
+      <Chat />
+    </>
+  );
+}
+type Message = { role: "user" | "model"; text: string };
+function Chat() {
+  const [open, set] = useState(false),
+    [messages, save] = useState<Message[]>([]),
+    [input, write] = useState(""),
+    [error, fail] = useState("");
+  const { busy, run } = useAction();
+  return (
+    <div className="fixed right-4 bottom-4 z-40 grid justify-items-end gap-3">
+      {open && (
+        <div className="panel shadow-xl w-[min(355px,91vw)]">
+          <h3>Recycling assistant</h3>
+          <small>
+            General sorting advice only. Leave out personal details.
+          </small>
+          <div className="flex flex-col-reverse overflow-auto h-[min(42vh,340px)] gap-3 my-3">
+            {busy && <span className="loading loading-dots" />}
+            {error && <small role="alert">{error}</small>}
+            {messages
+              .slice()
+              .reverse()
+              .map((m, i) => (
+                <div
+                  key={i}
+                  className={
+                    "rounded-xl p-3 whitespace-pre-line " +
+                    (m.role === "user"
+                      ? "bg-emerald-100 ml-6"
+                      : "bg-stone-100 mr-6")
+                  }
+                >
+                  {m.text}
+                </div>
+              ))}
+          </div>
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!input.trim()) return;
+              const next: Message[] = [
+                ...messages,
+                { role: "user", text: input.trim() },
+              ];
+              write("");
+              fail("");
+              save(next);
+              run(async () => {
+                try {
+                  const { text } = await api<{ text: string }>("/chat", {
+                    messages: next.slice(-9),
+                  });
+                  save([...next, { role: "model", text }]);
+                } catch (e) {
+                  fail((e as Error).message);
+                  write(input);
+                  save(messages);
+                }
+              }, "");
+            }}
+          >
+            <input
+              disabled={busy}
+              required
+              maxLength={800}
+              value={input}
+              onChange={(e) => write(e.target.value)}
+              placeholder="Can I recycle this?"
+            />
+            <button className="action" disabled={busy} aria-label="Send">
+              <Send size={18} />
+            </button>
+          </form>
+        </div>
+      )}
+      <button
+        aria-label="Recycling assistant"
+        onClick={() => set(!open)}
+        className="rounded-full bg-emerald-700 text-white p-4 shadow-lg"
+      >
+        {open ? <X /> : <MessageCircle />}
+      </button>
+    </div>
+  );
+}

@@ -66,11 +66,19 @@ PATCH /requests/:id/status with status and the additional fields below.
 | APPROVED | SCHEDULED | assigned operator | scheduledAt (future ISO datetime with timezone) |
 | SCHEDULED | COLLECTED | assigned operator | none |
 | COLLECTED | AWAITING_PAYMENT | assigned operator | items with category and actualGrams for every original line |
-| AWAITING_PAYMENT | PAID | admin | reference (unique offline receipt number) |
+| AWAITING_PAYMENT | PAID | Stripe verification only | Test Checkout session and payment intent |
 | PAID | COMPLETED | assigned operator | none |
 
-Admins can PATCH /requests/:id/assignment with operator during open assigned stages. Only confirm PAID after independently checking receipt of the final fee. No online charge is made. Assigned operators POST /requests/:id/recycling with center, category and grams once paid or completed. Multiple entries are allowed up to the measured quantity.
+Admins can PATCH /requests/:id/assignment with operator during open assigned stages. Operators can POST a JPEG, PNG or WebP file (multipart field image, up to 3 MB) to /requests/:id/proof during SCHEDULED or COLLECTED. After payment, POST /requests/:id/recycling with center, category, grams and discardedGrams. The two gram amounts must sum to a positive quantity within the remaining measured weight. All material must be accounted for before completion.
+
+GET /api/public exposes active categories, areas and aggregate impact only. POST /api/chat accepts messages with role (user or model) and text. Server-only variables are listed in .env.example. Registration supports phone in international digits with an optional leading plus.
+
+## Test checkout
+
+Set STRIPE_SECRET_KEY to an authorized sk_test_ key and STRIPE_WEBHOOK_SECRET to the matching whsec_ endpoint secret. Use the Stripe test dashboard to send checkout.session.completed, checkout.session.expired, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed and payment_intent.payment_failed to https://YOUR-EXPRESS-HOST/api/stripe/webhook. For local testing use stripe listen --forward-to localhost:5000/api/stripe/webhook and its printed signing secret. Only test cards are supported. Very small BDT fees may fall below Stripe's minimum. Checkout reports errors without changing payment status.
+
+POST /api/requests/:id/checkout creates or resumes the owner's session. POST /api/requests/:id/verify retrieves the saved session after redirect. Both webhook and verification require the server to check Stripe session, intent, currency, amount, mode and owner before the payment transaction. The database enforces one payment per request.
 
 ## Deployment
 
-Deploy server as the project root. On Render use npm ci and npm start, with /health as the health check. On Vercel use the Express export in index.mjs. Set NODE_ENV=production, HTTPS origins and secrets in the host. Set NEXT_PUBLIC_API_URL on the client to the backend origin. Use same-site subdomains such as app.example.org and api.example.org for session cookies. Unrelated Vercel and Render domains can encounter browser cookie restrictions. Set TRUST_PROXY_HOPS only to the verified number of trusted reverse proxies. Rate limiting is per process. Use shared edge rate limits for multi-instance deployments. Bootstrap admin credentials from a trusted shell before exposing registration.
+Deploy server as the project root. On Render use npm ci and npm start, with /health as the health check. On Vercel use the Express export in index.mjs. Set NODE_ENV=production, HTTPS origins and secrets in the host. Set NEXT_PUBLIC_API_URL on the Next.js client to the Express origin without a trailing slash. Rebuild the client after changing this variable. Next proxies /api to Express. Set both CLIENT_ORIGIN and BETTER_AUTH_URL on Express to the browser-facing Next origin. Register that origin plus /api/auth/callback/google with Google. Use the Express origin for the Stripe webhook. Set TRUST_PROXY_HOPS only to the verified number of trusted reverse proxies. Rate limiting is per process. Use shared edge rate limits for multi-instance deployments. Bootstrap admin credentials from a trusted shell before exposing registration.

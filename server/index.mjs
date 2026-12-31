@@ -7,6 +7,7 @@ import { toNodeHandler } from "better-auth/node";
 import { z } from "zod";
 import { auth, env } from "./auth.mjs";
 import { api } from "./api.mjs";
+import { webhook } from "./stripe.mjs";
 const app = express();
 app.set("trust proxy", env.TRUST_PROXY_HOPS);
 app.use(helmet(), cors({ origin: env.CLIENT_ORIGIN, credentials: true }));
@@ -18,6 +19,11 @@ app.get("/health", async (req, res) => {
     res.status(503).json({ status: "unavailable" });
   }
 });
+app.post(
+  "/api/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  webhook,
+);
 app.use(
   "/api",
   rateLimit({
@@ -37,11 +43,16 @@ app.use((req, res) => res.status(404).json({ error: "Not found" }));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err instanceof z.ZodError)
+    return res.status(400).json({
+      error: "Validation failed",
+      issues: err.issues.map(({ path, message }) => ({ path, message })),
+    });
+  if (err.type?.startsWith?.("Stripe"))
     return res
-      .status(400)
+      .status(502)
       .json({
-        error: "Validation failed",
-        issues: err.issues.map(({ path, message }) => ({ path, message })),
+        error:
+          "Stripe test checkout failed. Check the amount and sandbox configuration.",
       });
   if (err.http) return res.status(err.http).json({ error: err.message });
   if (err.code === 11000 || err.name === "VersionError")

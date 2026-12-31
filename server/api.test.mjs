@@ -22,6 +22,8 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   const origin = "http://localhost:3000";
   Object.assign(process.env, {
     NODE_ENV: "test",
+    STRIPE_SECRET_KEY: "",
+    GEMINI_API_KEY: "",
     MONGODB_URI: rs.getUri("test"),
     BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
     BETTER_AUTH_URL: "http://localhost:5000",
@@ -101,9 +103,11 @@ test("authenticated collection lifecycle and authorization", async (t) => {
       email,
       password,
       name: "Tester",
+      phone: "+8801700000000",
       role: "admin",
     });
     assert.equal(result.user.role, "customer");
+    assert.equal(result.user.phone, "+8801700000000");
     return login(email);
   };
   const customer = await register("customer@example.com");
@@ -151,12 +155,57 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   });
   assert.equal(billed.finalFee, 750);
   await change(customer, "PAID", { reference: "cash-1" }, 403);
-  await change(admin, "PAID", { reference: "cash-1" });
-  await change(admin, "PAID", { reference: "cash-1" }, 409);
-  await change(operator, "COMPLETED");
+  await change(admin, "PAID", { reference: "cash-1" }, 403);
+  await call(path + "/checkout", customer, {}, 503);
+  await call(path + "/checkout", other, {}, 404);
+  await call("/api/public");
+  await call("/api/chat", null, {}, 503);
+  // Exercise the settlement boundary using an isolated transaction fixture.
+  const { settle } = await import("./stripe.mjs");
+  const { Request, Payment } = await import("./models.mjs");
+  const sessionId = randomBytes(12).toString("hex");
+  await Request.updateOne({ _id: request._id }, { checkoutId: sessionId });
+  const session = {
+    id: sessionId,
+    livemode: false,
+    mode: "payment",
+    metadata: { request: request._id, customer: request.customer },
+    payment_status: "paid",
+    status: "complete",
+    currency: "bdt",
+    amount_total: billed.finalFee,
+    payment_intent: {
+      id: randomBytes(16).toString("hex"),
+      amount_received: billed.finalFee,
+      currency: "bdt",
+      status: "succeeded",
+      livemode: false,
+    },
+  };
+  await assert.rejects(settle({ ...session, livemode: true }));
+  await assert.rejects(settle({ ...session, amount_total: 1 }));
+  assert.equal(await settle({ ...session, payment_status: "unpaid" }), false);
+  assert.equal(await Payment.countDocuments(), 0);
+  await settle(session);
+  await settle(session);
+  assert.equal(await Payment.countDocuments(), 1);
+  await change(operator, "COMPLETED", {}, 409);
   const recycle = { category: cats[0]._id, center, grams: 300 };
   await call(path + "/recycling", operator, recycle, 201);
   await call(path + "/recycling", operator, recycle, 400);
+  await call(
+    path + "/recycling",
+    operator,
+    { ...recycle, grams: 0, discardedGrams: 200 },
+    201,
+  );
+  await call(
+    path + "/recycling",
+    operator,
+    { ...recycle, category: cats[1]._id, grams: 500 },
+    201,
+  );
+  await change(operator, "COMPLETED");
   for (const token of [admin, customer, operator])
     assert.equal((await call("/api/dashboard", token)).payments.total, 750);
   assert.equal((await call("/api/payments", other)).total, 0);

@@ -15,7 +15,11 @@ import { authenticate, allow, scope, provision, users, oid } from "./auth.mjs";
 import { id, name, address, check, transitions } from "./domain.mjs";
 import { workflow } from "./workflow.mjs";
 export const api = Router();
+import { publicApi, proof } from "./services.mjs";
+import { checkout } from "./stripe.mjs";
+api.use(publicApi);
 api.use(authenticate);
+api.use(checkout, proof);
 api.use(workflow);
 const admin = allow("admin");
 const flag = z.enum(["true", "false"]).transform((v) => v === "true");
@@ -97,7 +101,7 @@ for (const [path, Model, extra] of [
   [
     "categories",
     Category,
-    { pricePerKg: z.number().int().min(0).max(100000000) },
+    { pricePerKg: z.number().int().min(1).max(100000000) },
   ],
   ["areas", Area, {}],
   ["centers", Center, { address }],

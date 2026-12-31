@@ -1,14 +1,13 @@
 import mongoose from "mongoose";
 import { z } from "zod";
 import { Router } from "express";
-import { allow, scope } from "./auth.mjs";
+import { allow, scope, users } from "./auth.mjs";
 import {
   Request,
   Category,
   Area,
   Center,
   Recycling,
-  Payment,
   Operator,
   Notification,
 } from "./models.mjs";
@@ -29,7 +28,7 @@ const transaction = (fn) => async (req, res) => {
   );
   res.status(req.method === "POST" ? 201 : 200).json(result);
 };
-async function record(request, actor, session) {
+export async function record(request, actor, session) {
   request.history.push({
     status: request.status,
     actor: actor._id,
@@ -37,6 +36,10 @@ async function record(request, actor, session) {
   });
   await request.save({ session });
   const recipients = [request.customer, request.operator].filter(Boolean);
+  const admins = await users
+    .find({ role: "admin", active: true }, { session, projection: { _id: 1 } })
+    .toArray();
+  recipients.push(...admins.map((x) => x._id));
   await Notification.insertMany(
     recipients.map((recipient) => ({
       recipient,
@@ -99,7 +102,6 @@ const extra = {
   AWAITING_PAYMENT: { items: lines("actualGrams") },
   REJECTED: { reason: address },
   CANCELLED: { reason: address },
-  PAID: { reference: z.string().trim().min(3).max(100) },
 };
 workflow.patch(
   "/requests/:id/status",
@@ -107,6 +109,7 @@ workflow.patch(
     const { actor, body } = req;
     const request = await owned(req, session);
     const status = z.enum(Object.keys(transitions)).parse(body?.status);
+    check(status !== "PAID", 403, "Stripe verification required");
     const role = transitions[request.status][status];
     check(role, 409, "Invalid status transition");
     check(
@@ -126,16 +129,14 @@ workflow.patch(
       reconcile(request.items, data.items);
       request.finalFee = fee(request.items, "actualGrams");
     }
-    if (status === "PAID") {
-      await new Payment({
-        customer: request.customer,
-        operator: request.operator,
-        request: request._id,
-        amount: request.finalFee,
-        confirmedBy: actor._id,
-        reference: data.reference,
-      }).save({ session });
-    }
+    if (status === "COMPLETED")
+      check(
+        request.items.every(
+          (x) => x.recycledGrams + (x.discardedGrams ?? 0) === x.actualGrams,
+        ),
+        409,
+        "Account for all collected weights first",
+      );
     request.status = status;
     return record(request, actor, session);
   }),
@@ -176,19 +177,26 @@ workflow.post(
   allow("operator"),
   transaction(async (req, session) => {
     const request = await owned(req, session);
-    check(
-      ["PAID", "COMPLETED"].includes(request.status),
-      409,
-      "Payment required",
-    );
+    check(request.status === "PAID", 409, "Payment required");
     const input = z
-      .strictObject({ category: id, center: id, grams })
+      .strictObject({
+        category: id,
+        center: id,
+        grams: z.number().int().nonnegative(),
+        discardedGrams: z.number().int().nonnegative().default(0),
+      })
       .parse(req.body);
     const line = request.items.find(
       (x) => String(x.category) === input.category,
     );
     check(
-      line && line.recycledGrams + input.grams <= line.actualGrams,
+      line &&
+        input.grams + input.discardedGrams > 0 &&
+        line.recycledGrams +
+          (line.discardedGrams ?? 0) +
+          input.grams +
+          input.discardedGrams <=
+          line.actualGrams,
       400,
       "Invalid category or quantity",
     );
@@ -198,6 +206,7 @@ workflow.post(
       "Invalid center",
     );
     line.recycledGrams += input.grams;
+    line.discardedGrams = (line.discardedGrams ?? 0) + input.discardedGrams;
     await request.save({ session });
     return new Recycling({
       categoryName: line.name,

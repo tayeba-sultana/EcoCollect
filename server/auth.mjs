@@ -66,6 +66,11 @@ export const auth = betterAuth({
   account: { accountLinking: { enabled: false } },
   user: {
     additionalFields: {
+      phone: {
+        type: "string",
+        required: false,
+        validator: { input: z.string().regex(/^\+?[0-9]{7,15}$/) },
+      },
       role: { type: "string", input: false, defaultValue: "customer" },
       active: { type: "boolean", input: false, defaultValue: true },
     },
@@ -130,13 +135,11 @@ export async function authenticate(req, res, next) {
     "Invalid token",
   );
   const _id = oid(payload.sub);
-  const session = await db
-    .collection("session")
-    .findOne({
-      _id: oid(payload.sid),
-      userId: _id,
-      expiresAt: { $gt: new Date() },
-    });
+  const session = await db.collection("session").findOne({
+    _id: oid(payload.sid),
+    userId: _id,
+    expiresAt: { $gt: new Date() },
+  });
   check(session, 401, "Session expired");
   const user = await users.findOne(
     { _id, active: true },

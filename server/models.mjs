@@ -52,11 +52,14 @@ export const Request = model(
         pricePerKg: Number,
         estimatedGrams: Number,
         actualGrams: Number,
+        discardedGrams: { type: Number, default: 0 },
         recycledGrams: { type: Number, default: 0 },
       },
     ],
     estimatedFee: Number,
     finalFee: Number,
+    checkoutId: String,
+    proof: String,
     scheduledAt: Date,
     reason: String,
     history: [{ _id: false, status: String, actor: O, at: Date }],
@@ -83,6 +86,7 @@ export const Recycling = model(
   "Recycling",
   {
     categoryName: String,
+    discardedGrams: Number,
     request: O,
     customer: O,
     operator: O,
@@ -95,6 +99,7 @@ export const Recycling = model(
 export const Notification = model(
   "Notification",
   {
+    event: { type: String, unique: true, sparse: true },
     recipient: O,
     request: O,
     message: String,
