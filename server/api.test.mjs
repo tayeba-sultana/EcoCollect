@@ -29,7 +29,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     CLOUDINARY_API_SECRET: "mock",
     STRIPE_SECRET_KEY: "sk_test_mock",
     STRIPE_WEBHOOK_SECRET: "whsec_mock",
-    GEMINI_API_KEY: "",
+    CHAT_BACKEND: "off",
     MONGODB_URI: rs.getUri("test"),
     BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
     BETTER_AUTH_URL: "http://localhost:5000",
@@ -314,7 +314,25 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   assert.equal(billed.paymentStatus, "UNPAID");
   await call(path + "/checkout", other, {}, 404);
   await call("/api/public");
-  await call("/api/chat", null, {}, 503);
+  await t.test("chat failure isolation and active categories with mocked inference", async () => {
+    const chat = (text, status = 200) => call("/api/chat", null,
+      { messages: [{ role: "user", text }] }, status);
+    await call("/api/chat", null, {}, 400);
+    await chat("Can I recycle paper?", 503);
+    await call("/health");
+    await chat("Show my payment history", 400);
+    const { model } = await import("./local-chat.mjs");
+    const mock = t.mock.method(model, "infer", async prompt => {
+      assert.doesNotMatch(JSON.stringify(prompt), /House 1|customer@example|pi_mock|Metals/);
+      return { text: "Keep paper clean and dry for recycling." };
+    });
+    try {
+      const response = await chat("Which categories are accepted? House 1");
+      assert.match(response.text, /Keep paper clean/);
+      assert.match(response.text, /Paper/);
+      assert.doesNotMatch(response.text, /Metals/);
+    } finally { mock.mock.restore(); }
+  });
   // Exercise the settlement boundary using an isolated transaction fixture.
   const { settle, stripe } = await import("./stripe.mjs");
   const { Request, Payment } = await import("./models.mjs");

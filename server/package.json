@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.mjs",
   "scripts": {
+    "chat:download": "node download-model.mjs",
+    "chat:smoke": "node smoke-chat.mjs",
     "test": "node --test",
     "start": "node index.mjs",
     "dev": "node --watch index.mjs",
@@ -19,6 +21,7 @@
   },
   "dependencies": {
     "@better-auth/mongo-adapter": "^1.7.32",
+    "@huggingface/transformers": "3.8.1",
     "better-auth": "^1.7.32",
     "cloudinary": "^2.12.1",
     "cors": "^2.8.6",

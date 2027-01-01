@@ -83,7 +83,28 @@ Each request line is PENDING until the sum of recycled and discarded grams equal
 
 Waste and proof photos use authenticated Cloudinary uploads. Fetch the returned relative photo paths under /api with the same bearer token as the request. The server checks current access before fetching the image. Previously issued public Cloudinary links can remain accessible outside the app. Migrating those assets requires separate review.
 
-GET /api/public exposes active categories, areas and aggregate impact only. POST /api/chat accepts messages with role (user or model) and text. Server-only variables are listed in .env.example. Registration supports phone in international digits with an optional leading plus.
+GET /api/public exposes active categories, areas and aggregate impact only. Server-only variables are listed in .env.example. Registration supports phone in international digits with an optional leading plus.
+
+### Local recycling assistant
+
+Use Node 24 in the server directory. Keep the existing Express and database configuration. No hosted AI key is needed.
+
+```sh
+npm ci
+npm run chat:download
+npm run chat:smoke
+npm start
+```
+
+The download script fetches the pinned Apache-2.0 [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) tokenizer and q8 ONNX weights (about 139 MB combined) into the ignored .models directory. It verifies the ONNX checksum. Only setup needs access to Hugging Face. The smoke command uses the real local model without connecting to MongoDB. The ordinary test suite uses mocked inference and an isolated database.
+
+POST /api/chat takes an array named messages of one to nine alternating user and model objects with role and text (up to 800 characters per user question and 1600 per model reply), ending in a user message. It returns a text field. The server extracts topics from the conversation and matches public active category names and examples. The model sees only curated instructions, topic labels and approved keywords. Private records are never queried. Do not submit sensitive data. Treat generated advice as general guidance and confirm local restrictions.
+
+The assistant uses constrained generation. SmolLM2 scores each token while a logits processor restricts continuations to combinations of relevant recycling facts, wording variants and connectors. This keeps the small model on topic and limits creative answers. Category matches and booking instructions come directly from public data and the application workflow. No fallback chat reply is returned on model failure.
+
+CHAT_BACKEND selects cpu (native ONNX on Linux by default), wasm (server-side WebAssembly, default on Windows), or off. Set ONNXRUNTIME_NODE_INSTALL_CUDA=skip before npm ci on CPU-only hosts to skip optional CUDA downloads. A single child starts on demand and exits after three idle minutes. Generation is limited to 52 new tokens and 45 seconds. Busy requests return 429, unavailable models 503, unusable generations 502 and timeouts 504. The endpoint allows eight requests per minute per IP.
+
+On Render, set the server build command to `npm ci && npm run chat:download` for a model-enabled instance. Start with `npm start`. Use a long-running instance with at least 1 GB RAM and preferably 2 GB and one dedicated CPU for measurement. Known memory limits below 768 MiB disable inference. If resources are insufficient, keep the original build command and set CHAT_BACKEND=off. Model availability is independent of /health. A serverless deployment without model files or support for child processes cannot serve local chat. No public URL or client-side runtime is required.
 
 ## Test checkout
 

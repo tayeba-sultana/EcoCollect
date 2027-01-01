@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
+import { model } from "./local-chat.mjs";
+import { answer, parseChat, prepare } from "./waste-guide.mjs";
 import { v2 as cloud } from "cloudinary";
 import multer from "multer";
 import sharp from "sharp";
@@ -32,53 +34,14 @@ publicApi.get("/public", async (req, res) => {
 });
 publicApi.post(
   "/chat",
-  rateLimit({ windowMs: 60000, limit: 8 }),
+  rateLimit({ windowMs: 60000, limit: 8, message: { error: "Chat limit reached. Try again in a minute." } }),
   async (req, res) => {
-    const key = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_MODEL;
-    check(key && model, 503, "Recycling assistant is not configured");
-    const contents = z
-      .array(
-        z.strictObject({
-          role: z.enum(["user", "model"]),
-          text: z.string().trim().min(1).max(1600),
-        }),
-      )
-      .min(1)
-      .max(9)
-      .parse(req.body.messages)
-      .map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
-    const reply = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/" +
-        encodeURIComponent(model) +
-        ":generateContent",
-      {
-        method: "POST",
-        headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents,
-          systemInstruction: {
-            parts: [
-              {
-                text: "Only give short general recycling and sorting guidance. No account access. Refuse all questions about payments, user data, requests, prices and personal information. Never claim to perform actions. Refer users to their dashboard. Use plain text.",
-              },
-            ],
-          },
-        }),
-        signal: AbortSignal.timeout(18000),
-      },
-    ).catch(() => null);
-    check(
-      reply?.ok,
-      502,
-      "Gemini is unavailable. Check the configured model, key and quota.",
-    );
-    const text = (await reply.json()).candidates?.[0]?.content?.parts
-      ?.filter((x) => !x.thought)
-      .map((x) => x.text)
-      .join("");
-    check(text, 502, "No answer available. Try another recycling question.");
-    res.json({ text: text.slice(0, 1600) });
+    const messages = parseChat(req.body);
+    const categories = await Category.find({ active: true }, "name examples -_id")
+      .sort({ name: 1 }).limit(100).maxTimeMS(3000).lean();
+    const input = prepare(messages, categories);
+    const generated = await model.infer(input.prompt);
+    res.json({ text: answer(generated, input) });
   },
 );
 function singleImage(fields) {

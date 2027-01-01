@@ -197,10 +197,12 @@ function Chat() {
         <div className="panel shadow-xl w-[min(355px,91vw)]">
           <h3>Recycling assistant</h3>
           <small>
-            General sorting advice only. Leave out personal details.
+            Local AI for sorting and pickups. Leave out personal and payment details.
           </small>
           <div className="flex flex-col-reverse overflow-auto h-[min(42vh,340px)] gap-3 my-3">
-            {busy && <span className="loading loading-dots" />}
+            {busy && <small role="status" aria-live="polite">
+              Preparing a local AI reply… The first request may take up to 45 seconds.
+            </small>}
             {error && <small role="alert">{error}</small>}
             {messages
               .slice()
@@ -223,7 +225,7 @@ function Chat() {
             className="flex gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!input.trim()) return;
+              if (busy || !input.trim()) return;
               const next: Message[] = [
                 ...messages,
                 { role: "user", text: input.trim() },
@@ -249,6 +251,7 @@ function Chat() {
               disabled={busy}
               required
               maxLength={800}
+              aria-label="Ask about recycling"
               value={input}
               onChange={(e) => write(e.target.value)}
               placeholder="Can I recycle this?"
