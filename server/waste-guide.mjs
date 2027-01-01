@@ -3,7 +3,7 @@ import { check } from "./domain.mjs";
 
 // General guidance adapted from https://www.epa.gov/recycle/how-do-i-recycle-common-recyclables
 // Local collection rules and EcoCollect's active catalog determine acceptance.
-const guide = [
+export const guide = [
   [
     "plastic",
     /\b(plastics?|pet|hdpe|shampoo|yogurt|polythene|polyethylene|water bottles?|detergent|wrappers?|plastic bags?)\b/,
@@ -40,11 +40,11 @@ const guide = [
     "Carry reusable bags and refillable bottles. Repair or donate usable goods. Choose products with less packaging.",
   ],
 ];
-const booking =
+export const booking =
   "Sign in as a customer. Open Dashboard → Request pickup. Choose an active service area, address, preferred date and time slot. Enter estimated kilograms for each category. Review the rates and estimated fee, then confirm.";
-const general =
+export const general =
   "Sort materials by type. Empty food and drink containers. Keep paper dry. Check local recycling rules before mixing materials.";
-const explanation = {
+export const explanation = {
   plastic:
     "Plastic packaging varies by resin and shape. Recyclers sort compatible items, wash them and turn them into flakes or pellets.",
   glass:

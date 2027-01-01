@@ -2,19 +2,27 @@ import { fork } from "node:child_process";
 import { existsSync } from "node:fs";
 import { check } from "./domain.mjs";
 
-const worker = new URL("./chat-worker.mjs", import.meta.url);
-const weights = new URL(
-  "./.models/smollm2/onnx/model_quantized.onnx",
-  import.meta.url,
-);
 export function localModel({
+  mode = "generative",
   backend = process.env.CHAT_BACKEND ||
     (process.platform === "win32" ? "wasm" : "cpu"),
   timeout = 45000,
   spawn = fork,
-  ready = () => existsSync(weights),
+  ready = () =>
+    existsSync(
+      new URL(
+        "./.models/" +
+          (mode === "semantic" ? "minilm" : "smollm2") +
+          "/onnx/model_quantized.onnx",
+        import.meta.url,
+      ),
+    ),
   debug = false,
 } = {}) {
+  const worker = new URL(
+    mode === "semantic" ? "./semantic-worker.mjs" : "./chat-worker.mjs",
+    import.meta.url,
+  );
   let child, pending, idle;
   function close() {
     clearTimeout(idle);
@@ -27,20 +35,36 @@ export function localModel({
     check(!pending, 429, "The assistant is busy. Please retry shortly.");
     const limit = process.constrainedMemory();
     check(
-      !limit || limit >= 768 * 1024 * 1024,
+      !limit || limit >= (mode === "semantic" ? 448 : 768) * 1024 * 1024,
       503,
       "This server has too little memory to run the local assistant.",
     );
     check(
-      ["cpu", "wasm"].includes(backend) && ready(),
+      ["generative", "semantic"].includes(mode) &&
+        ["cpu", "wasm"].includes(backend) &&
+        ready(),
       503,
       "The local model is unavailable. The server needs a configured runtime and downloaded weights.",
     );
     clearTimeout(idle);
     if (!child) {
+      if (mode === "semantic" && limit) {
+        check(
+          limit - process.memoryUsage.rss() >= 288 * 1024 * 1024,
+          503,
+          "The server is short on memory. Please retry later.",
+        );
+      }
       try {
         const current = spawn(worker, [], {
-          execArgv: [],
+          execArgv:
+            mode === "semantic"
+              ? [
+                  "--max-old-space-size=48",
+                  "--max-semi-space-size=2",
+                  "--expose-gc",
+                ]
+              : [],
           windowsHide: true,
           env: {
             SystemRoot: process.env.SystemRoot,
@@ -88,12 +112,16 @@ export function localModel({
     });
     check(!expired, 504, "The local model timed out. Please retry.");
     check(
-      result?.text?.trim(),
+      mode === "semantic"
+        ? result?.vector?.length === 384 && result.vector.every(Number.isFinite)
+        : result?.text?.trim(),
       503,
       "Local AI inference failed. Please retry later.",
     );
     return result;
   }
-  return { infer, close, backend };
+  return { infer, close, backend, mode };
 }
-export const model = localModel();
+export const model = localModel({
+  mode: process.env.CHAT_MODE || "generative",
+});

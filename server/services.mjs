@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { model } from "./local-chat.mjs";
+import { retrieve } from "./semantic-guide.mjs";
 import { answer, parseChat, prepare } from "./waste-guide.mjs";
 import { v2 as cloud } from "cloudinary";
 import multer from "multer";
@@ -39,9 +40,13 @@ publicApi.post(
     const messages = parseChat(req.body);
     const categories = await Category.find({ active: true }, "name examples -_id")
       .sort({ name: 1 }).limit(100).maxTimeMS(3000).lean();
+    if (model.mode === "semantic") {
+      const { text } = await retrieve(messages, categories, model);
+      return res.json({ text, mode: model.mode });
+    }
     const input = prepare(messages, categories);
     const generated = await model.infer(input.prompt);
-    res.json({ text: answer(generated, input) });
+    res.json({ text: answer(generated, input), mode: model.mode });
   },
 );
 function singleImage(fields) {

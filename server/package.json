@@ -5,6 +5,8 @@
   "main": "index.mjs",
   "scripts": {
     "chat:download": "node download-model.mjs",
+    "chat:semantic": "node download-model.mjs --semantic && node semantic-index.mjs",
+    "chat:benchmark": "node benchmark-chat.mjs",
     "chat:smoke": "node smoke-chat.mjs",
     "test": "node --test",
     "start": "node index.mjs",
@@ -33,6 +35,7 @@
     "mongodb": "^7.10.1",
     "mongoose": "^9.14.2",
     "multer": "^2.5.0",
+    "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
     "sharp": "^0.35.6",
     "stripe": "^23.4.0",
     "zod": "^4.6.7"

@@ -87,24 +87,27 @@ GET /api/public exposes active categories, areas and aggregate impact only. Serv
 
 ### Local recycling assistant
 
-Use Node 24 in the server directory. Keep the existing Express and database configuration. No hosted AI key is needed.
+Use Node 24 in the server directory. Keep the existing Express and database configuration. No AI API key is required. POST /api/chat accepts one to nine alternating user and model messages ending with a user question. Limits are 800 characters per user question and 1600 per answer. The response includes text and mode. The client labels each answer according to its actual mode.
+
+#### Semantic retrieval on a small host
+
+Set CHAT_MODE=semantic and CHAT_BACKEND=wasm in the server environment. For CPU-only installs set ONNXRUNTIME_NODE_INSTALL_CUDA=skip before npm ci. On Render use one Node process and the following build command.
 
 ```sh
-npm ci
-npm run chat:download
-npm run chat:smoke
-npm start
+npm ci && npm run chat:semantic
 ```
 
-The download script fetches the pinned Apache-2.0 [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) tokenizer and q8 ONNX weights (about 139 MB combined) into the ignored .models directory. It verifies the ONNX checksum. Only setup needs access to Hugging Face. The smoke command uses the real local model without connecting to MongoDB. The ordinary test suite uses mocked inference and an isolated database.
+Use `npm start` as the start command. The build downloads the pinned [MiniLM q8 ONNX model](https://huggingface.co/Xenova/all-MiniLM-L6-v2) and tokenizer (about 24 MB) and embeds the guide passages. Rebuild the index after editing the guide. Keep the generated .models directory in the server deployment, outside Git. Only setup needs Hugging Face access.
 
-POST /api/chat takes an array named messages of one to nine alternating user and model objects with role and text (up to 800 characters per user question and 1600 per model reply), ending in a user message. It returns a text field. The server extracts topics from the conversation and matches public active category names and examples. The model sees only curated instructions, topic labels and approved keywords. Private records are never queried. Do not submit sensitive data. Treat generated advice as general guidance and confirm local restrictions.
+A dedicated single-threaded WebAssembly process embeds a bounded English query using the 384-dimensional [all-MiniLM-L6-v2 sentence encoder](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2). It uses a restricted recycling vocabulary, discards client-supplied model text, and includes a previous question for follow-ups. The server ranks normalized vectors by cosine similarity, returns curated advice and adds public active categories and examples from MongoDB. It cannot look up personal records. Unusual wording or ambiguous descriptions can produce a wrong match. Confirm local restrictions.
 
-The assistant uses constrained generation. SmolLM2 scores each token while a logits processor restricts continuations to combinations of relevant recycling facts, wording variants and connectors. This keeps the small model on topic and limits creative answers. Category matches and booking instructions come directly from public data and the application workflow. No fallback chat reply is returned on model failure.
+Run `npm run chat:benchmark` locally with dev dependencies installed. It uses the real Express API, a temporary MongoDB and an in-memory test catalog. The report sums the separate peak RSS values for the server and encoder. It excludes the database process and hosting overhead. The deployment has not been verified on Render. Check first-request latency, memory, /health and concurrent application traffic after deployment. When a memory limit is detected, semantic mode checks for at least 448 MiB total and 288 MiB beyond the parent RSS before starting a worker. The V8 heap cap does not cap native or WebAssembly memory.
 
-CHAT_BACKEND selects cpu (native ONNX on Linux by default), wasm (server-side WebAssembly, default on Windows), or off. Set ONNXRUNTIME_NODE_INSTALL_CUDA=skip before npm ci on CPU-only hosts to skip optional CUDA downloads. A single child starts on demand and exits after three idle minutes. Generation is limited to 52 new tokens and 45 seconds. Busy requests return 429, unavailable models 503, unusable generations 502 and timeouts 504. The endpoint allows eight requests per minute per IP.
+#### Local generation
 
-On Render, set the server build command to `npm ci && npm run chat:download` for a model-enabled instance. Start with `npm start`. Use a long-running instance with at least 1 GB RAM and preferably 2 GB and one dedicated CPU for measurement. Known memory limits below 768 MiB disable inference. If resources are insufficient, keep the original build command and set CHAT_BACKEND=off. Model availability is independent of /health. A serverless deployment without model files or support for child processes cannot serve local chat. No public URL or client-side runtime is required.
+CHAT_MODE=generative is the default. CHAT_BACKEND defaults to wasm on Windows and cpu elsewhere. Run `npm ci`, `npm run chat:download`, `npm run chat:smoke`, and `npm start`. This mode uses [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) with constrained generation over vetted recycling facts, wording variants and connectors. It requires a larger host. Known limits below 768 MiB disable generation. Do not install SmolLM2 on the free instance.
+
+Both modes use one lazy worker, a 45-second timeout, an idle shutdown after three minutes, and eight requests per minute per IP. CHAT_BACKEND=off disables both. Missing files, model failures and timeouts return errors without a simulated answer. /health does not depend on model loading. Use the selected build command above in place of the base deployment command when enabling chat.
 
 ## Test checkout
 

@@ -184,7 +184,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     </>
   );
 }
-type Message = { role: "user" | "model"; text: string };
+type Message = { role: "user" | "model"; text: string; mode?: "semantic" | "generative" };
 function Chat() {
   const [open, set] = useState(false),
     [messages, save] = useState<Message[]>([]),
@@ -217,6 +217,9 @@ function Chat() {
                       : "bg-stone-100 mr-6")
                   }
                 >
+                  {m.role === "model" && <small className="block font-semibold mb-1">
+                    {m.mode === "semantic" ? "Semantic search · Recycling guide" : "Generated advice · Local AI"}
+                  </small>}
                   {m.text}
                 </div>
               ))}
@@ -235,10 +238,10 @@ function Chat() {
               save(next);
               run(async () => {
                 try {
-                  const { text } = await api<{ text: string }>("/chat", {
-                    messages: next.slice(-9),
+                  const { text, mode } = await api<Pick<Message, "text" | "mode">>("/chat", {
+                    messages: next.slice(-9).map(({role, text}) => ({role, text})),
                   });
-                  save([...next, { role: "model", text }]);
+                  save([...next, { role: "model", text, mode }]);
                 } catch (e) {
                   fail((e as Error).message);
                   write(input);
