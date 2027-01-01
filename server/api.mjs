@@ -19,6 +19,7 @@ export const api = Router();
 import { publicApi, uploads, categoryForm, hostImage } from "./services.mjs";
 import { checkout } from "./stripe.mjs";
 import { legacyIds, resolvePaymentStatus } from "./payment-status.mjs";
+import { dashboard } from "./analytics.mjs";
 api.use(publicApi);
 api.use(authenticate);
 api.use(checkout, uploads);
@@ -258,39 +259,6 @@ api.patch("/notifications/:id/read", async (req, res) => {
   check(item, 404, "Not found");
   res.json(item);
 });
-api.get("/dashboard", async (req, res) => {
-  const match = { $match: scope(req.actor) };
-  const [statuses, payments, recycling, unread] = await Promise.all([
-    Request.aggregate([
-      match,
-      {
-        $group: {
-          _id: "$status",
-          count: { $sum: 1 },
-          estimatedFees: { $sum: "$estimatedFee" },
-          finalFees: { $sum: "$finalFee" },
-        },
-      },
-    ]),
-    Payment.aggregate([
-      match,
-      { $group: { _id: null, count: { $sum: 1 }, total: { $sum: "$amount" } } },
-    ]),
-    Recycling.aggregate([
-      match,
-      { $group: { _id: "$category", grams: { $sum: "$grams" } } },
-    ]),
-    Notification.countDocuments({ recipient: req.actor._id, read: false }),
-  ]);
-  const result = {
-    statuses,
-    payments: payments[0] ?? { count: 0, total: 0 },
-    recycling,
-    unread,
-  };
-  if (req.actor.role === "admin") {
-    result.customers = await users.countDocuments({ role: "customer" });
-    result.activeOperators = await Operator.countDocuments({ active: true });
-  }
-  res.json(result);
+api.get("/dashboard", allow("admin", "customer", "operator"), async (req, res) => {
+  res.json(await dashboard(req.actor));
 });

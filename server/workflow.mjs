@@ -59,11 +59,8 @@ workflow.post(
     const input = z
       .strictObject({ area: id, address, items: lines("estimatedGrams") })
       .parse(body);
-    check(
-      await Area.exists({ _id: input.area, active: true }).session(session),
-      400,
-      "Invalid service area",
-    );
+    const area = await Area.findOne({ _id: input.area, active: true }, "name").session(session);
+    check(area, 400, "Invalid service area");
     const categories = await Category.find({
       _id: { $in: input.items.map((x) => x.category) },
       active: true,
@@ -86,6 +83,7 @@ workflow.post(
     return record(
       new Request({
         ...input,
+        areaName: area.name,
         customer: actor._id,
         items,
         estimatedFee: fee(items, "estimatedGrams"),

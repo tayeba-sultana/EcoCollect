@@ -136,8 +136,17 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   const profile = await call("/api/operators", admin, staff, 201);
   const operator = await login(staff.email);
   const spare = { ...staff, email: "unassigned@example.com" };
-  await call("/api/operators", admin, spare, 201);
+  const secondProfile = await call("/api/operators", admin, spare, 201);
   const unassigned = await login(spare.email);
+  const stats = (token) => call("/api/dashboard", token);
+  await t.test("empty dashboard returns zero totals and empty reports", async () => {
+    const empty = await stats(admin);
+    assert.deepEqual(empty.totals, { count: 0, kg: 0 });
+    assert.equal(empty.payments.total, 0);
+    assert.equal(empty.processing.processedKg, 0);
+    for (const key of ["categories", "monthlyCollections", "monthlyRevenue", "areas", "centers", "statuses"])
+      assert.deepEqual(empty[key], []);
+  });
   const uploaded = [];
   let hostFailure = false;
   t.mock.method(cloud.uploader, "upload_stream", (_, done) => ({
@@ -346,6 +355,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     payment_intent: {
       id: "pi_" + randomBytes(16).toString("hex"),
       amount_received: billed.finalFee,
+      latest_charge: { created: Date.parse("2025-12-31T18:01:00Z") / 1000 },
       currency: "bdt",
       status: "succeeded",
       livemode: false,
@@ -401,6 +411,109 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   for (const token of [admin, customer, operator])
     assert.equal((await call("/api/dashboard", token)).payments.total, 750);
   assert.equal((await call("/api/payments", other)).total, 0);
+  // All fixtures below belong to the temporary MongoDB replica set.
+  const { Area, Category, Recycling } = await import("./models.mjs");
+  const { users } = await import("./auth.mjs");
+  const second = await users.findOne({ email: "another@example.com" });
+  const district = await Area.create({ name: "Old district", active: false });
+  await Area.updateOne({ _id: area }, { name: "Renamed area" });
+  await Category.updateOne({ _id: cats[0]._id }, { name: "Renamed material" });
+  await Request.updateOne(
+    { _id: request._id, "history.status": "COLLECTED" },
+    { $set: { "history.$.at": new Date("2025-12-31T17:59:00Z") } },
+  );
+  const baseRequest = { customer: second._id, operator: secondProfile.user, area: district._id };
+  const measured = (grams) => ({
+    ...baseRequest, finalFee: 1200,
+    items: [{ category: cats[1]._id, name: cats[1].name, estimatedGrams: 99999, actualGrams: grams }],
+    history: [
+      { status: "COLLECTED", at: new Date("2025-12-31T18:00:00Z") },
+      { status: "COLLECTED", at: new Date("2026-03-01T00:00:00Z") },
+    ],
+  });
+  const [paid, failedRequest, pending, unverified] = await Request.create([
+    { ...measured(2500), status: "PAID", paymentStatus: "PAID" },
+    { ...measured(1000), status: "AWAITING_PAYMENT", paymentStatus: "FAILED" },
+    { ...measured(750), status: "AWAITING_PAYMENT", paymentStatus: "PENDING" },
+    { ...measured(250), status: "COMPLETED", paymentStatus: "PAID" },
+    { ...baseRequest, status: "APPROVED" },
+    { ...baseRequest, status: "SCHEDULED" },
+    { customer: second._id, status: "REQUESTED" },
+  ]);
+  await Payment.create([paid, failedRequest, pending, unverified].map((row) => ({
+    request: row._id, customer: second._id, amount: 1200,
+    reference: row === unverified ? "manual" : "pi_" + row.id,
+    paidAt: new Date("2026-02-04T10:00:00Z"),
+  })));
+  await Recycling.create([
+    { request: paid._id, customer: second._id, center, grams: 700, discardedGrams: 100 },
+    { request: paid._id, customer: second._id, grams: 500, discardedGrams: 200 },
+  ]);
+  const report = await stats(admin);
+  await t.test("1. collected categories use actual grams and historical names", () => {
+    assert.deepEqual(report.categories.map((x) => [x.name, x.kg]), [["Glass", 0.5], ["Paper", 5]]);
+    assert.equal(report.totals.kg, 5.5);
+  });
+  await t.test("2. processing excludes all unprocessed material", () => {
+    assert.deepEqual(report.processing, { recycledKg: 2, nonRecycledKg: 0.5, processedKg: 2.5 });
+  });
+  await t.test("3. monthly collections use first actual collection in Dhaka, once per request", () => {
+    assert.deepEqual(report.monthlyCollections, [
+      { _id: "2025-12", count: 1, kg: 1 },
+      { _id: "2026-01", count: 4, kg: 4.5 },
+    ]);
+  });
+  await t.test("4. monthly revenue includes only matching verified settlements", () => {
+    assert.deepEqual(report.monthlyRevenue, [
+      { _id: "2026-01", count: 1, total: 750 },
+      { _id: "2026-02", count: 1, total: 1200 },
+    ]);
+    assert.equal(report.payments.total, 1950);
+    assert.equal(report.payments.count, 2);
+  });
+  await t.test("5. area snapshots and inactive legacy areas retain collection totals", () => {
+    assert.deepEqual(report.areas.map((r) => [r.name, r.count, r.kg]), [
+      ["Mirpur", 2, 1], ["Old district", 4, 4.5],
+    ]);
+  });
+  await t.test("6. centers count distinct pickups and separate unassigned processing", () => {
+    assert.deepEqual(report.centers.map((r) => [r.name, r.count, r.processedKg, r.recycledKg, r.nonRecycledKg]), [
+      ["No center selected", 1, 0.7, 0.5, 0.2],
+      [(report.centers.find((r) => r._id === center)).name, 2, 1.8, 1.5, 0.3],
+    ]);
+    assert.match(report.centers[1].name, /^Sample (North|West)$/);
+  });
+  await t.test("7. status distribution and admin counts", () => {
+    assert.deepEqual(Object.fromEntries(report.statuses.map((r) => [r._id, r.count])), {
+      REQUESTED: 1, APPROVED: 1, SCHEDULED: 1, AWAITING_PAYMENT: 2, PAID: 1, COMPLETED: 3,
+    });
+    assert.equal(report.customers, 2);
+    assert.equal(report.operators, 2);
+  });
+  await t.test("customer and operator analytics cannot be expanded by query parameters", async () => {
+    const own = await call("/api/dashboard?role=admin&customer=" + second._id, customer);
+    const assigned = await call("/api/dashboard?operator=" + secondProfile.user, operator);
+    assert.deepEqual(own.totals, { count: 2, kg: 1 });
+    assert.deepEqual(assigned.totals, { count: 1, kg: 1 });
+    assert.equal(assigned.categories.length, 2);
+    assert.deepEqual(assigned.monthlyCollections, [report.monthlyCollections[0]]);
+    for (const view of [own, assigned]) {
+      assert.equal(view.payments.total, 750);
+      for (const field of ["areas", "centers", "monthlyRevenue", "customers", "operators", "processing"])
+        assert.equal(view[field], undefined);
+    }
+
+    const customerView = await stats(other);
+    assert.equal(customerView.payments.total, 1200);
+    const operatorView = await stats(unassigned);
+    const counts = (view) => Object.fromEntries(view.statuses.map((r) => [r._id, r.count]));
+    const assignedCounts = { APPROVED: 1, SCHEDULED: 1, AWAITING_PAYMENT: 2, PAID: 1, COMPLETED: 1 };
+    assert.deepEqual(counts(customerView), { ...assignedCounts, REQUESTED: 1 });
+    assert.deepEqual(counts(operatorView), assignedCounts);
+    assert.deepEqual(operatorView.totals, { count: 4, kg: 4.5 });
+    assert.deepEqual(customerView.totals, operatorView.totals);
+    assert.equal(customerView.categories, undefined);
+  });
   await call(
     "/api/operators/" + profile._id,
     admin,

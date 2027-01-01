@@ -10,42 +10,88 @@ import {
 } from "recharts";
 import { State, useData, useSession, money, title } from "./core";
 import { Records } from "./Records";
+type Weight = { kg: number; count: number };
+type Named = { name: string; names?: string[] };
+type Processing = { recycledKg: number; nonRecycledKg: number; processedKg: number };
 type Stats = {
   statuses: { _id: string; count: number }[];
   payments: { total: number; count: number };
-  recycling: { _id: string; grams: number }[];
+  totals: Weight;
+  categories?: (Named & { kg: number })[];
+  monthlyCollections?: (Weight & { _id: string })[];
+  monthlyRevenue?: { _id: string; count: number; total: number }[];
+  areas?: (Named & Weight)[];
+  centers?: (Named & Processing & { count: number })[];
+  processing?: Processing;
   customers?: number;
-  activeOperators?: number;
-  unread: number;
+  operators?: number;
 };
+const kg = (n: number) => n.toLocaleString("en-BD", { maximumFractionDigits: 3 }) + " kg";
+const label = (r: Named) => r.names?.length ? r.names.join(" / ") : r.name;
+function Report({ heading, columns, rows }: {
+  heading: string; columns: string[]; rows: (string | number)[][];
+}) {
+  return (
+    <section className="panel">
+      <h2>{heading}</h2>
+      {rows.length ? (
+        <div className="overflow-x-auto" tabIndex={0}>
+          <table aria-label={heading}>
+            <thead><tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+            <tbody>{rows.map((row, i) => (
+              <tr key={i}>{row.map((cell, j) => (
+                <td key={columns[j]} className={j ? "tabular-nums" : "whitespace-normal break-words"}>{cell}</td>
+              ))}</tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : <p>No records yet.</p>}
+    </section>
+  );
+}
 export function Overview() {
   const { data, error } = useData<Stats>("/dashboard", 30000),
     user = useSession().data!.user;
   if (!data) return <State error={error} />;
   const count = (s: string) =>
     data.statuses.find((x) => x._id === s)?.count ?? 0;
-  const stats: Record<string, string | number> = {
-    "Total requests": data.statuses.reduce((n, x) => n + x.count, 0),
-    Scheduled: count("SCHEDULED"),
-    "Awaiting payment": count("AWAITING_PAYMENT"),
-    Completed: count("COMPLETED"),
-    "Test payments": money(data.payments.total),
-    Recycled: data.recycling.reduce((n, x) => n + x.grams, 0) / 1000 + " kg",
+  const total = data.statuses.reduce((n, x) => n + x.count, 0);
+  const admin = user.role === "admin";
+  const shared = {
+    "Pending Requests": count("REQUESTED"),
+    "Scheduled Pickups": count("SCHEDULED"),
   };
-  if (user.role === "admin")
-    Object.assign(stats, {
-      Customers: data.customers,
-      "Active operators": data.activeOperators,
-      "Unread notices": data.unread,
-    });
+  const stats = admin ? {
+    "Total Customers": data.customers,
+    "Total Operators": data.operators,
+    "Total Collection Requests": total,
+    ...shared,
+    "Completed Requests": count("COMPLETED"),
+    "Total Waste Collected": kg(data.totals.kg),
+    "Total Recycled Waste": kg(data.processing!.recycledKg),
+    "Total Revenue": money(data.payments.total),
+  } : user.role === "operator" ? {
+    "Total Assigned Requests": total,
+    "New Assigned Requests": count("APPROVED"),
+    "Scheduled Pickups": count("SCHEDULED"),
+    "Collected Requests": data.totals.count,
+    "Completed Requests": count("COMPLETED"),
+    "Total Waste Collected": kg(data.totals.kg),
+  } : {
+    "Total Requests": total,
+    ...shared,
+    "Completed Collections": count("COMPLETED"),
+    "Total Waste Collected": kg(data.totals.kg),
+    "Total Amount Paid": money(data.payments.total),
+  };
   return (
     <div className="stack">
       <h1>Welcome, {user.name.split(" ")[0]}</h1>
-      <div className="grid grid-cols-2 xl:grid-cols-3 gap-4">
+      <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
         {Object.entries(stats).map(([s, n]) => (
           <div className="panel" key={s}>
             {s}
-            <strong className="text-2xl accent block mt-2">{n}</strong>
+            <strong className="text-2xl accent block mt-2 break-words">{n}</strong>
           </div>
         ))}
       </div>
@@ -74,6 +120,30 @@ export function Overview() {
           <p>No requests to chart yet.</p>
         )}
       </div>
+      {data.categories && (
+        <Report heading="Collected waste by category" columns={["Category", "Collected"]}
+          rows={data.categories.map((r) => [label(r), kg(r.kg)])} />
+      )}
+      {data.monthlyCollections && (
+        <Report heading="Monthly collections" columns={["Month (Dhaka)", "Pickups", "Collected"]}
+          rows={data.monthlyCollections.map((r) => [r._id, r.count, kg(r.kg)])} />
+      )}
+      {admin && data.processing && (
+        <>
+          <Report heading="Recyclable and non-recyclable waste"
+            columns={["Recycled", "Non-recycled", "Total processed"]}
+            rows={data.processing.processedKg ? [[kg(data.processing.recycledKg),
+              kg(data.processing.nonRecycledKg), kg(data.processing.processedKg)]] : []} />
+          <Report heading="Monthly revenue" columns={["Month (Dhaka)", "Transactions", "Revenue (BDT)"]}
+            rows={data.monthlyRevenue!.map((r) => [r._id, r.count, money(r.total)])} />
+          <Report heading="Collections by service area" columns={["Area", "Pickups", "Collected"]}
+            rows={data.areas!.map((r) => [label(r), r.count, kg(r.kg)])} />
+          <Report heading="Recycling center performance"
+            columns={["Center", "Requests", "Processed", "Recycled", "Non-recycled"]}
+            rows={data.centers!.map((r) => [r.name, r.count, kg(r.processedKg),
+              kg(r.recycledKg), kg(r.nonRecycledKg)])} />
+        </>
+      )}
       <Records kind="requests" recent />
     </div>
   );

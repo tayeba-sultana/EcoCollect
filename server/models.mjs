@@ -50,6 +50,7 @@ export const Request = model(
     customer: { type: O, required: true },
     operator: O,
     area: O,
+    areaName: String,
     address: String,
     status: {
       type: String,
@@ -99,6 +100,7 @@ export const Payment = model(
     customer: O,
     operator: O,
     amount: Number,
+    paidAt: Date,
     confirmedBy: O,
     reference: { type: String, unique: true },
   },

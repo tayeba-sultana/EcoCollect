@@ -37,7 +37,9 @@ All paths below start with /api. GET a collection or append /:id for one record.
 - Admins list customers and PATCH /customers/:id with active. Operators see their own operator profile. Use its user field for assignments.
 - GET /requests supports status, area, customer and operator filters. Customers see their own requests, operators see assigned requests and admins see all.
 - GET /payments and /recycling accept request. Recycling also accepts category and center. These are historical records created by workflow actions. Only the recipient sees /notifications. PATCH /notifications/:id/read marks one read.
-- GET /dashboard aggregates request counts and fees by status, payment totals, recycled grams per category and unread notifications. Admins also see customer and active operator counts.
+- GET /dashboard scopes requests to the signed-in customer, the currently assigned operator or all requests for admins. It returns counts and fees by status, collected pickup counts and kilograms, verified payment totals, recycled grams per category and unread notifications.
+- Operators and admins also receive collected kilograms by category and monthly collection counts and weights. Monthly collections use the first COLLECTED event in Asia/Dhaka. Requests missing that event still contribute to all-time collected totals when their status indicates collection.
+- Admins also receive customer and operator counts, processed waste split into recycled and discarded kilograms, monthly verified revenue in minor currency units, service area totals and center performance. Revenue uses the charge timestamp in Asia/Dhaka or the payment creation date for older records. Center counts are distinct requests per center. Unassigned processing appears separately.
 
 ## Workflow
 

@@ -26,7 +26,7 @@ async function owned(req) {
 }
 async function verify(sessionId) {
   const s = await configured().checkout.sessions.retrieve(sessionId, {
-    expand: ["payment_intent"],
+    expand: ["payment_intent.latest_charge"],
   });
   if (s.status === "expired" && !s.livemode && s.payment_status !== "paid")
     await markFailed(s.metadata, s.id);
@@ -87,6 +87,9 @@ export async function settle(s) {
       customer: r.customer,
       operator: r.operator,
       amount: r.finalFee,
+      paidAt: intent.latest_charge?.created
+        ? new Date(intent.latest_charge.created * 1000)
+        : new Date(),
       reference: intent.id,
     }).save({ session });
     r.status = "PAID";
@@ -105,7 +108,7 @@ checkout.post("/requests/:id/checkout", allow("customer"), async (req, res) => {
   );
   const sessions = configured().checkout.sessions;
   const old = r.checkoutId && await sessions.retrieve(r.checkoutId, {
-    expand: ["payment_intent"],
+    expand: ["payment_intent.latest_charge"],
   });
   if (old?.status === "complete") {
     // A completed session can still be processing. Only replace it after
