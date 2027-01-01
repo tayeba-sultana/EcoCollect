@@ -1,11 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { localModel } from "./local-chat.mjs";
+import { chatMode, localModel } from "./local-chat.mjs";
 import { semanticQuery } from "./semantic-guide.mjs";
 import { answer, prepare, parseChat } from "./waste-guide.mjs";
 
 const user = (text) => ({ role: "user", text });
+test("constrained hosts select MiniLM by default and respect explicit modes", () => {
+  const MiB = 1024 * 1024;
+  assert.equal(chatMode(undefined, 512 * MiB), "semantic");
+  assert.equal(chatMode(undefined, 768 * MiB), "generative");
+  assert.equal(chatMode(undefined, 0), "generative");
+  assert.equal(chatMode("generative", 512 * MiB), "generative");
+  assert.equal(chatMode("semantic", 0), "semantic");
+});
+
+test("both memory guards reject unsafe worker launches", async (t) => {
+  const MiB = 1024 * 1024;
+  let limit = 512;
+  t.mock.method(process, "constrainedMemory", () => limit * MiB);
+  t.mock.method(process.memoryUsage, "rss", () => 225 * MiB);
+  const options = {
+    backend: "wasm", ready: () => true,
+    spawn: () => assert.fail("unexpected worker"),
+  };
+  await assert.rejects(localModel(options).infer([]), /too little memory/);
+  const semantic = localModel({ ...options, mode: "semantic" });
+  await assert.rejects(semantic.infer("glass"), /short on memory/);
+  limit = 447;
+  await assert.rejects(semantic.infer("glass"), /too little memory/);
+});
 test("semantic queries retain context without forwarding names, IDs or model text", () => {
   const query = semanticQuery([
     user("Paper from Alice, 19 Willow Lane"),

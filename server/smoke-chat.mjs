@@ -1,7 +1,9 @@
-import { localModel } from "./local-chat.mjs";
+import { chatMode, localModel } from "./local-chat.mjs";
+import { retrieve } from "./semantic-guide.mjs";
+import "dotenv/config";
 import { answer, parseChat, prepare } from "./waste-guide.mjs";
 
-const model = localModel({ debug: true });
+const model = localModel({ mode: chatMode(process.env.CHAT_MODE), debug: true });
 try {
   const catalog = ["Paper", "Plastic", "Glass", "Metal"].map((name) => ({
     name,
@@ -20,8 +22,18 @@ try {
         "waste reduction tips",
       ]) {
     history.push({ role: "user", text });
-    const input = prepare(parseChat({ messages: history.slice(-9) }), catalog);
+    const messages = parseChat({ messages: history.slice(-9) });
     const start = Date.now();
+    if (model.mode === "semantic") {
+      const result = await retrieve(messages, catalog, model);
+      console.log({
+        mode: model.mode, topic: result.topic, peakMiB: result.peakMiB,
+        ms: Date.now() - start, retrieved: result.text,
+      });
+      history.push({ role: "model", text: result.text });
+      continue;
+    }
+    const input = prepare(messages, catalog);
     const result = await model.infer(input.prompt);
     console.log({
       backend: model.backend,

@@ -2,10 +2,18 @@ import { fork } from "node:child_process";
 import { existsSync } from "node:fs";
 import { check } from "./domain.mjs";
 
+const MiB = 1024 * 1024;
+const generativeMinimum = 768 * MiB;
+const semanticMinimum = 448 * MiB;
+
+export function chatMode(configured, limit = process.constrainedMemory()) {
+  return configured || (limit && limit < generativeMinimum ? "semantic" : "generative");
+}
+
 export function localModel({
   mode = "generative",
   backend = process.env.CHAT_BACKEND ||
-    (process.platform === "win32" ? "wasm" : "cpu"),
+    (mode === "semantic" || process.platform === "win32" ? "wasm" : "cpu"),
   timeout = 45000,
   spawn = fork,
   ready = () =>
@@ -35,7 +43,7 @@ export function localModel({
     check(!pending, 429, "The assistant is busy. Please retry shortly.");
     const limit = process.constrainedMemory();
     check(
-      !limit || limit >= (mode === "semantic" ? 448 : 768) * 1024 * 1024,
+      !limit || limit >= (mode === "semantic" ? semanticMinimum : generativeMinimum),
       503,
       "This server has too little memory to run the local assistant.",
     );
@@ -50,7 +58,7 @@ export function localModel({
     if (!child) {
       if (mode === "semantic" && limit) {
         check(
-          limit - process.memoryUsage.rss() >= 288 * 1024 * 1024,
+          limit - process.memoryUsage.rss() >= 288 * MiB,
           503,
           "The server is short on memory. Please retry later.",
         );
@@ -123,5 +131,5 @@ export function localModel({
   return { infer, close, backend, mode };
 }
 export const model = localModel({
-  mode: process.env.CHAT_MODE || "generative",
+  mode: chatMode(process.env.CHAT_MODE),
 });

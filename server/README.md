@@ -122,14 +122,26 @@ The EcoCollect assistant is designed for **public waste-guidance only** (sorting
    - **Semantic mode:** `semanticQuery()` sanitizes the user question, retrieves the best matching local knowledge passage by embedding similarity, and returns grounded guidance plus relevant active categories.
 5. The endpoint returns `{ text, mode }`.
 
+### MiniLM on Render
+
+Use the `server` root directory and Node 24. Set `CHAT_MODE=semantic` and `CHAT_BACKEND=wasm`. Keep the existing database, authentication and other application settings.
+
+- Build with `npm ci && npm run chat:semantic`. If the build already installs dependencies, append only `&& npm run chat:semantic` and remove any `chat:download` step. The build fetches missing MiniLM assets (including the 22,972,370-byte quantized model), checks the model hash and builds the guide index. These files are ignored by Git.
+- Start with `npm start`. No hosted AI credentials or runtime downloads are needed.
+- Ask about cardboard and check for `mode: "semantic"` in the response. The worker embeds each sanitized query locally. The server ranks indexed guide passages and adds current active categories. The UI labels this as semantic search. Missing assets or failed inference produce an error.
+
+On local Windows with Node 24, `npm run chat:benchmark` exercised eight requests against the API. Peak RSS was 168 MiB for the server and 201 MiB for the worker (369 MiB summed peaks). This excludes the separate test database. Check Render memory metrics under real load. On a 512 MiB instance, server RSS must be at most 224 MiB when launching MiniLM.
+
+The minimum detected memory limits are 448 MiB for semantic search and 768 MiB for generation. MiniLM also requires 288 MiB remaining after subtracting server RSS before launching its worker. If memory is insufficient, the server returns 503. With no explicit mode, a detected limit below 768 MiB selects semantic search. Higher or unknown limits default to generation.
+
 ### Supported Modes
 
-- **`generative` (default):** local SmolLM2-based generation through an isolated child worker. The worker uses constrained decoding (grounded token selection) over vetted facts/wording options to reduce unsafe or ungrounded responses.
+- **`generative`:** local SmolLM2-based generation through an isolated child worker. The worker uses constrained decoding (grounded token selection) over vetted facts/wording options to reduce unsafe or ungrounded responses.
 - **`semantic`:** local MiniLM embedding retrieval over a prebuilt index (`server/.models/minilm/index.json`) generated from curated waste-guide content.
 
 ### Runtime Backends
 
-- `CHAT_BACKEND=cpu` or `CHAT_BACKEND=wasm` (WASM is the default on Windows; CPU elsewhere by default in runtime config).
+- MiniLM uses single-threaded WASM. Generation uses `CHAT_BACKEND=cpu` or `CHAT_BACKEND=wasm` (WASM by default on Windows, CPU elsewhere).
 - `CHAT_BACKEND=off` disables local inference.
 - The model loader checks runtime/memory constraints before starting inference and returns service-unavailable/busy/timeout-style errors when the local assistant cannot run safely.
 
@@ -215,7 +227,7 @@ Configure the server using environment variables (see `.env.example`). Do not co
 | `TRUST_PROXY_HOPS` | Express trust-proxy hop count (for deployments behind proxies). |
 | `STRIPE_SECRET_KEY` | Stripe test secret key (enables checkout when configured). |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret. |
-| `CHAT_MODE` | Chat mode: `generative` (default) or `semantic`. |
+| `CHAT_MODE` | `generative` or `semantic`. Defaults depend on detected memory. |
 | `CHAT_BACKEND` | Local AI backend: `cpu`, `wasm`, or `off` (runtime defaults may apply). |
 | `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name for image uploads/delivery. |
 | `CLOUDINARY_API_KEY` | Cloudinary API key. |

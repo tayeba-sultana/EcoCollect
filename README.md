@@ -47,6 +47,6 @@ Client development uses Next.js on port 3000. The Express API defaults to port 5
 
 The repository includes backend integration tests that use an isolated temporary MongoDB replica set, test-only Stripe mocks and mocked Cloudinary uploads. This verifies application behavior in the test environment. It does not demonstrate a real charge or settlement against a deployed Stripe configuration.
 
-Local AI inference has been exercised with downloaded open-source models. Live production AI behavior and memory use on Render have not been verified. The semantic mode has local resource measurements documented in the server README.
+For Render, set `CHAT_MODE=semantic` and `CHAT_BACKEND=wasm`. Prepare MiniLM during the server build. See the [build instructions and local memory measurements](server/README.md#minilm-on-render). Live Render memory use remains unverified.
 
 No deployed website or API origin is recorded in the checked-in project files. Add the actual deployment links once they are confirmed. No demo passwords or secrets belong in this README.
