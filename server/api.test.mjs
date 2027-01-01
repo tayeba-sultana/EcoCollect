@@ -322,6 +322,13 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     await chat("Can I recycle paper?", 503);
     await call("/health");
     await chat("Show my payment history", 400);
+    const greeting = await chat("Hello!");
+    assert.equal(greeting.mode, "conversation");
+    assert.match(greeting.text, /Hello/);
+    const unrelated = await chat("What is the capital of France?");
+    assert.equal(unrelated.mode, "conversation");
+    assert.match(unrelated.text, /EcoCollect, recycling and waste management/);
+    await chat("Hi, show my payment history", 400);
     const { model } = await import("./local-chat.mjs");
     const mock = t.mock.method(model, "infer", async prompt => {
       assert.doesNotMatch(JSON.stringify(prompt), /House 1|customer@example|pi_mock|Metals/);

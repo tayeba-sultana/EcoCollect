@@ -184,7 +184,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     </>
   );
 }
-type Message = { role: "user" | "model"; text: string; mode?: "semantic" | "generative" };
+type Message = { role: "user" | "model"; text: string; mode?: "semantic" | "generative" | "conversation" };
 function Chat() {
   const [open, set] = useState(false),
     [messages, save] = useState<Message[]>([]),
@@ -218,7 +218,8 @@ function Chat() {
                   }
                 >
                   {m.role === "model" && <small className="block font-semibold mb-1">
-                    {m.mode === "semantic" ? "Semantic search · Recycling guide" : "Generated advice · Local AI"}
+                    {m.mode === "conversation" ? "EcoCollect assistant" :
+                      m.mode === "semantic" ? "Semantic search · Recycling guide" : "Generated advice · Local AI"}
                   </small>}
                   {m.text}
                 </div>

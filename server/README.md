@@ -116,11 +116,13 @@ The EcoCollect assistant is designed for **public waste-guidance only** (sorting
 
 1. `POST /api/chat` accepts a validated chat payload (`messages` array, alternating roles, last message from user, size limits).
 2. The server rejects private/sensitive queries (for example payment/transaction/account/order/personal identifier patterns).
-3. Active waste categories are loaded from the database (public catalog context only).
+3. Standalone greetings, thanks and farewells get a short reply before database access or inference. Other messages are checked against the public active catalog and sanitized topic vocabulary. Unrelated questions get a scope reminder. Both shortcuts return `mode: "conversation"`. Mixed messages such as “Hi, can I recycle glass?” continue to inference.
 4. The request is routed by chat mode:
    - **Generative mode:** `prepare()` derives safe topics/keywords/facts from vetted waste-guide content and active category matches; only prepared prompt content is sent to the local model worker. The model output is constrained/validated and combined with grounded context.
    - **Semantic mode:** `semanticQuery()` sanitizes the user question, retrieves the best matching local knowledge passage by embedding similarity, and returns grounded guidance plus relevant active categories.
 5. The endpoint returns `{ text, mode }`.
+
+After changing semantic guide passages, rebuild the index with `node semantic-index.mjs` from `server` when MiniLM assets are already present. The Render build below does this automatically. Run `npm test` with those assets present to include the real MiniLM checks for all eight Section 7.1 capabilities.
 
 ### MiniLM on Render
 

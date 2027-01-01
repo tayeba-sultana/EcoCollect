@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { model } from "./local-chat.mjs";
-import { retrieve } from "./semantic-guide.mjs";
+import { retrieve, inScope } from "./semantic-guide.mjs";
+import { casualReply, scopeReply } from "./conversation.mjs";
 import { answer, parseChat, prepare } from "./waste-guide.mjs";
 import { v2 as cloud } from "cloudinary";
 import multer from "multer";
@@ -38,8 +39,12 @@ publicApi.post(
   rateLimit({ windowMs: 60000, limit: 8, message: { error: "Chat limit reached. Try again in a minute." } }),
   async (req, res) => {
     const messages = parseChat(req.body);
+    const reply = casualReply(messages.at(-1).text);
+    if (reply) return res.json({ text: reply, mode: "conversation" });
     const categories = await Category.find({ active: true }, "name examples -_id")
       .sort({ name: 1 }).limit(100).maxTimeMS(3000).lean();
+    if (!inScope(messages, categories))
+      return res.json({ text: scopeReply, mode: "conversation" });
     if (model.mode === "semantic") {
       const { text } = await retrieve(messages, categories, model);
       return res.json({ text, mode: model.mode });
