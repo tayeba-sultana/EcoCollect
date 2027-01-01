@@ -36,22 +36,115 @@ api.patch("/customers/:id", admin, async (req, res) => {
   check(customer, 404, "Customer not found");
   res.json(customer);
 });
+const dates = { from: z.iso.date(), to: z.iso.date() };
+const midnight = (day) => Date.parse(day + "T00:00:00+06:00");
+function range(from, to) {
+  check(!from || !to || from <= to, 400, "Invalid date range");
+  return {
+    ...(from && { $gte: new Date(midnight(from)) }),
+    ...(to && { $lt: new Date(midnight(to) + 86400000) }),
+  };
+}
+const integer = z.string().regex(/^[1-9]\d*$/).transform(Number);
+const joinRequest = [
+  { $lookup: { from: Request.collection.name, localField: "request", foreignField: "_id", as: "pickup" } },
+  { $set: { pickup: { $first: "$pickup" } } },
+];
+function paymentFields(status, period) {
+  return [
+    { $set: { paidAt: { $ifNull: ["$paidAt", "$createdAt"] } } },
+    ...(period ? [{ $match: { paidAt: period } }] : []),
+    ...joinRequest,
+    { $set: { paymentStatus: { $ifNull: ["$pickup.paymentStatus", {
+      $switch: {
+        branches: [
+          { case: { $and: [
+            { $eq: ["$customer", "$pickup.customer"] },
+            { $gt: ["$pickup.finalFee", 0] },
+            { $eq: ["$amount", "$pickup.finalFee"] },
+            { $eq: [{ $ifNull: ["$confirmedBy", null] }, null] },
+            { $regexMatch: { input: { $ifNull: ["$reference", ""] }, regex: /^pi_.+/ } },
+          ] }, then: "PAID" },
+          { case: { $and: ["$pickup.checkoutId", { $eq: ["$pickup.status", "AWAITING_PAYMENT"] }] }, then: "PENDING" },
+        ],
+        default: "UNPAID",
+      },
+    }] } } },
+    { $unset: "pickup" },
+    ...(status ? [{ $match: { paymentStatus: status } }] : []),
+  ];
+}
+function recyclingFields(status) {
+  return [
+    ...joinRequest,
+    { $set: {
+      line: { $first: { $filter: {
+        input: "$pickup.items", as: "item", cond: { $eq: ["$$item.category", "$category"] },
+      } } },
+      discardedGrams: { $ifNull: ["$discardedGrams", 0] },
+    } },
+    { $set: {
+      actualGrams: "$line.actualGrams",
+      processedGrams: { $add: ["$grams", "$discardedGrams"] },
+      processingStatus: { $switch: {
+        branches: [
+          { case: { $not: [{ $isNumber: "$line.actualGrams" }] }, then: "UNKNOWN" },
+          { case: { $eq: [{ $sum: ["$line.recycledGrams", "$line.discardedGrams"] }, "$line.actualGrams"] }, then: "PROCESSED" },
+        ],
+        default: "PARTIAL",
+      } },
+    } },
+    { $unset: ["pickup", "line"] },
+    ...(status ? [{ $match: { processingStatus: status } }] : []),
+  ];
+}
 function browse(path, Model, access, search, filters = {}, sorts = []) {
   const query = z.strictObject({
-    page: z.coerce.number().int().min(1).max(10000).default(1),
-    limit: z.coerce.number().int().min(1).max(100).default(20),
+    page: integer.pipe(z.number().max(10000)).default(1),
+    limit: integer.pipe(z.number().max(100)).default(20),
     sort: z.enum(["createdAt", ...sorts]).default("createdAt"),
     order: z.enum(["asc", "desc"]).default("desc"),
     q: z.string().trim().min(1).max(80).optional(),
     ...z.object(filters).partial().shape,
   });
   api.get("/" + path, async (req, res) => {
-    const { page, limit, sort, order, q, ...where } = query.parse(req.query);
+    const { page, limit, sort, order, q, from, to, pickupDate, processingStatus, ...where } = query.parse(req.query);
     Object.assign(where, access(req.actor));
+    if (pickupDate) where.scheduledAt = range(pickupDate, pickupDate);
+    const period = from || to ? range(from, to) : null;
+    if (period && Model === Request) where.createdAt = period;
     if (q) {
       const pattern = new RegExp(RegExp.escape(q), "i");
       where.$or = search.map((key) => ({ [key]: pattern }));
       if (id.safeParse(q).success) where.$or.push({ _id: q });
+      if ((Model === Request || Model === Payment) && /^#?[a-f0-9]{1,24}$/i.test(q)) {
+        where.$or.push({ $expr: { $regexMatch: {
+          input: { $toString: Model === Request ? "$_id" : "$request" },
+          regex: q.replace(/^#/, "").toLowerCase() + "$",
+        } } });
+      }
+      if (Model === Request && req.actor.role !== "customer") {
+        const customers = await Customer.distinct("_id", { role: "customer", name: pattern });
+        where.$or.push({ customer: { $in: customers } });
+      }
+    }
+    const ordering = { [sort]: order === "asc" ? 1 : -1, _id: 1 };
+    const offset = (page - 1) * limit;
+    if (Model === Payment || Model === Recycling) {
+      const { paymentStatus } = where;
+      delete where.paymentStatus;
+      const derived = Model === Payment
+        ? paymentFields(paymentStatus, period)
+        : recyclingFields(processingStatus);
+      const [result] = await Model.aggregate([
+        { $match: where },
+        ...derived,
+        { $facet: {
+          data: [{ $sort: ordering }, { $skip: offset }, { $limit: limit }],
+          counts: [{ $count: "total" }],
+        } },
+      ]);
+      return res.json({ data: result.data, total: result.counts[0]?.total ?? 0, page, limit });
     }
     if (Model === Request && where.paymentStatus) {
       const { paymentStatus } = where;
@@ -64,14 +157,20 @@ function browse(path, Model, access, search, filters = {}, sorts = []) {
         where,
         Model === Customer ? "name email active createdAt" : undefined,
       )
-        .sort({ [sort]: order === "asc" ? 1 : -1, _id: 1 })
-        .skip((page - 1) * limit)
+        .sort(ordering)
+        .skip(offset)
         .limit(limit)
         .lean(),
       Model.countDocuments(where),
     ]);
-    if (Model === Request)
+    if (Model === Request) {
       await Promise.all(data.map((r) => resolvePaymentStatus(r)));
+      if (req.actor.role !== "customer") {
+        const names = await Customer.find({ _id: { $in: data.map(r => r.customer) }, role: "customer" }, "name").lean();
+        const byId = new Map(names.map(r => [String(r._id), r.name]));
+        for (const row of data) row.customerName = byId.get(String(row.customer));
+      }
+    }
     res.json({ data, total, page, limit });
   });
   api.get("/" + path + "/:id", async (req, res) => {
@@ -127,9 +226,10 @@ for (const [path, Model, extra] of [
     active: z.boolean().optional(),
     ...extra,
   });
-  browse(path, Model, catalog, ["name"], { active: flag }, [
+  browse(path, Model, catalog, Model === Center ? ["name", "address"] : ["name"], { active: flag }, [
     "name",
     ...(Model === Category ? ["pricePerKg"] : []),
+    ...(Model === Center ? ["address"] : []),
   ]);
   api.post("/" + path, admin, ...(Model === Category ? [categoryForm] : []), async (req, res) => {
     const input = schema.parse(catalogBody(req));
@@ -231,17 +331,24 @@ browse(
     area: id,
     operator: id,
     customer: id,
+    ...dates,
+    pickupDate: z.iso.date(),
   },
   ["estimatedFee", "finalFee", "scheduledAt"],
 );
-browse("payments", Payment, scope, ["reference"], { request: id }, ["amount"]);
+// Aggregations do not cast query strings to ObjectIds.
+const objectId = id.transform(oid);
+browse("payments", Payment, scope, ["reference"], {
+  request: objectId, paymentStatus: z.enum(paymentStatuses), ...dates,
+}, ["amount", "paidAt"]);
 browse(
   "recycling",
   Recycling,
   scope,
   ["categoryName"],
-  { request: id, category: id, center: id },
-  ["grams"],
+  { request: objectId, category: objectId, center: objectId,
+    processingStatus: z.enum(["PARTIAL", "PROCESSED", "UNKNOWN"]) },
+  ["grams", "discardedGrams", "actualGrams", "processedGrams"],
 );
 browse(
   "notifications",

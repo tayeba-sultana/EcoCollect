@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { RecordFilters } from "./RecordFilters";
 import { PhotoField, type Photo, usePhotoCleanup } from "./Photo";
 import Link from "next/link";
 import {
@@ -42,22 +43,16 @@ export function Records({
     base = root(user),
     manage = ["categories", "areas", "operators", "centers"].includes(kind);
   const [page, go] = useState(1),
-    [q, search] = useState(""),
-    [filter, choose] = useState(""),
-    [payment, setPayment] = useState(""),
-    [sort, order] = useState("createdAt:desc"),
+    [filters, setFilters] = useState<Record<string, string>>({}),
     [editing, edit] = useState<Row | null>();
   const { busy, run } = useAction();
-  const [field, direction] = sort.split(":");
   const params = new URLSearchParams({
     page: String(page),
     limit: recent ? "5" : "10",
-    sort: field,
-    order: direction,
+    sort: kind === "payments" ? "paidAt" : "createdAt",
   });
-  if (q.trim()) params.set("q", q.trim());
-  if (filter) params.set(manage ? "active" : "status", filter);
-  if (payment) params.set("paymentStatus", payment);
+  for (const [key, value] of Object.entries(filters))
+    if (value.trim()) params.set(key, value.trim());
   if (request) params.set("request", request);
   const { data, error, mutate } = useData<Page<Pickup>>(
     "/" + kind + "?" + params.toString(),
@@ -102,81 +97,19 @@ export function Records({
         />
       )}
       {!recent && !request && (
-        <div className="grid sm:grid-cols-3 gap-3">
-          <input
-            aria-label="Search"
-            placeholder={
-              requests
-                ? "Address or material"
-                : kind === "payments"
-                  ? "Reference"
-                  : "Search"
-            }
-            type="search"
-            maxLength={80}
-            value={q}
-            onChange={(e) => {
-              search(e.target.value);
-              go(1);
-            }}
-          />
-          {(manage || requests) && (
-            <select
-              aria-label="Filter"
-              value={filter}
-              onChange={(e) => {
-                choose(e.target.value);
-                go(1);
-              }}
-            >
-              <option value="">All statuses</option>
-              {manage ? (
-                <>
-                  <option value="true">Active</option>
-                  <option value="false">Inactive</option>
-                </>
-              ) : (
-                stages.map((x) => (
-                  <option value={x} key={x}>
-                    {title(x)}
-                  </option>
-                ))
-              )}
-            </select>
-          )}
-          {requests && user.role === "admin" && (
-            <select
-              aria-label="Payment status"
-              value={payment}
-              onChange={(e) => {
-                setPayment(e.target.value);
-                go(1);
-              }}
-            >
-              <option value="">All payment statuses</option>
-              {["UNPAID", "PENDING", "PAID", "FAILED"].map((value) => (
-                <option key={value} value={value}>
-                  {title(value)}
-                </option>
-              ))}
-            </select>
-          )}
-          <select
-            aria-label="Sort"
-            value={sort}
-            onChange={(e) => {
-              order(e.target.value);
-              go(1);
-            }}
-          >
-            <option value="createdAt:desc">Newest first</option>
-            <option value="createdAt:asc">Oldest first</option>
-            {requests && (
-              <option value="estimatedFee:desc">Highest estimate</option>
-            )}
-            {manage && <option value="name:asc">Name A–Z</option>}
-          </select>
-        </div>
+        <RecordFilters
+          kind={kind}
+          role={user.role}
+          stages={stages}
+          values={filters}
+          update={(next) => {
+            setFilters(next);
+            go(1);
+          }}
+        />
+      )}
+      {data && !recent && (
+        <small aria-live="polite">{data.total} matching records</small>
       )}
       {!data || !data.data.length ? (
         <State
@@ -195,8 +128,23 @@ export function Records({
                     : kind === "notifications"
                       ? ["Notice", "Received", ""]
                       : kind === "payments"
-                        ? ["Reference", "Amount", "Date", ""]
-                        : ["Material", "Recycled", "Discarded", "Date", ""]
+                        ? [
+                            "Transaction / request",
+                            "Status",
+                            "Amount",
+                            "Payment date",
+                            "",
+                          ]
+                        : [
+                            "Material",
+                            "Processing",
+                            "Actual",
+                            "Processed",
+                            "Recycled",
+                            "Non-recycled",
+                            "Date",
+                            "",
+                          ]
                 ).map((x) => (
                   <th key={x}>{x}</th>
                 ))}
@@ -217,9 +165,16 @@ export function Records({
                     {requests ? (
                       <>
                         <td>
+                          #{r._id.slice(-7)} {r.customerName}
+                          <br />
                           {r.items.map((x) => x.name).join(", ")}
                           <br />
                           <small>{date(r.createdAt)}</small>
+                          {r.scheduledAt && (
+                            <small className="block">
+                              Pickup {date(r.scheduledAt)}
+                            </small>
+                          )}
                         </td>
                         <td>
                           <span className="badgeEco">{title(r.status)}</span>
@@ -302,14 +257,23 @@ export function Records({
                       </>
                     ) : kind === "payments" ? (
                       <>
-                        <td>{r.reference}</td>
+                        <td>
+                          {r.reference}
+                          <br />#{r.request.slice(-7)}
+                        </td>
+                        <td>{title(r.paymentStatus)}</td>
                         <td>{money(r.amount)}</td>
-                        <td>{date(r.createdAt)}</td>
+                        <td>{date(r.paidAt ?? r.createdAt)}</td>
                         <td>{link}</td>
                       </>
                     ) : (
                       <>
                         <td>{r.categoryName}</td>
+                        <td>{title(r.processingStatus)}</td>
+                        <td>
+                          {r.actualGrams == null ? "—" : r.actualGrams + " g"}
+                        </td>
+                        <td>{r.processedGrams} g</td>
                         <td>{r.grams} g</td>
                         <td>{r.discardedGrams ?? 0} g</td>
                         <td>{date(r.createdAt)}</td>
@@ -323,7 +287,7 @@ export function Records({
           </table>
         </div>
       )}
-      {data && !recent && data.total > data.limit && (
+      {data && !recent && (page > 1 || data.total > data.limit) && (
         <Pager {...data} on={go} />
       )}
       {kind === "recycling" && !request && user.role === "operator" && (

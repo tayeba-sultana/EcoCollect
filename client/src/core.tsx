@@ -28,6 +28,11 @@ export type Row = {
   read: boolean;
   amount: number;
   reference: string;
+  customerName?: string;
+  paidAt?: string;
+  processingStatus: string;
+  processedGrams: number;
+  actualGrams?: number;
   categoryName: string;
   grams: number;
   discardedGrams: number;
@@ -193,7 +198,7 @@ export function Pager({
   on: (n: number) => void;
 }) {
   return (
-    <div className="flex gap-3 items-center justify-end my-5">
+    <div className="flex flex-wrap gap-3 items-center justify-end my-5">
       <button
         disabled={page <= 1}
         className="secondary"

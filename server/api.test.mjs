@@ -375,6 +375,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   await change(operator, "COMPLETED", {}, 409);
   const recycle = { category: cats[0]._id, center, grams: 300 };
   await call(path + "/recycling", operator, recycle, 201);
+  assert.equal((await call("/api/recycling?processingStatus=PARTIAL", operator)).total, 1);
   await call(path + "/recycling", operator, recycle, 400);
   await call(
     path + "/recycling",
@@ -513,6 +514,72 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     assert.deepEqual(operatorView.totals, { count: 4, kg: 4.5 });
     assert.deepEqual(customerView.totals, operatorView.totals);
     assert.equal(customerView.categories, undefined);
+  });
+  const browse = (route, token = admin) => call("/api/" + route, token);
+  const number = "%23" + request._id.slice(-7);
+  await t.test("request numbers, names, combined filters and scoped pickup dates", async () => {
+    await users.updateOne({ _id: second._id }, { $set: { name: "Second Resident" } });
+    const day = new Date(Date.parse(afterProof.scheduledAt) + 6 * 3600000).toISOString().slice(0, 10);
+    const created = new Date(Date.parse(request.createdAt) + 6 * 3600000).toISOString().slice(0, 10);
+    const match = await browse("requests?q=" + number + "&status=COMPLETED&paymentStatus=PAID&area=" +
+      area + "&operator=" + profile.user + "&from=" + created + "&to=" + created + "&sort=finalFee");
+    assert.deepEqual(match.data.map(r => r._id), [request._id]);
+    assert.equal((await browse("requests?q=" + number + "&status=COMPLETED", customer)).total, 1);
+    assert.equal((await browse("requests?q=" + number + "&customer=" + request.customer, other)).total, 0);
+    assert.equal((await browse("requests?q=" + number + "&operator=" + profile.user, unassigned)).total, 0);
+    assert.equal((await browse("requests?pickupDate=" + day + "&sort=scheduledAt", operator)).total, 1);
+    assert.equal((await browse("requests?q=resident", operator)).total, 0);
+    const results = await browse("requests?q=resident&status=AWAITING_PAYMENT&paymentStatus=FAILED", unassigned);
+    assert.deepEqual(results.data.map(r => r._id), [failedRequest.id]);
+    assert.equal(results.data[0].customerName, "Second Resident");
+    assert.equal((await browse("requests?q=resident&area=" + district.id)).total, 6);
+    assert.equal((await browse("requests?q=resident&area=" + area)).total, 0);
+  });
+  await t.test("catalog and operator filters, stable pagination and both sort directions", async () => {
+    const path = "categories?active=true&sort=pricePerKg&limit=1&order=";
+    const first = await browse(path + "asc");
+    const secondPage = await browse(path + "asc&page=2");
+    const last = await browse(path + "desc");
+    assert.ok(first.total >= 2);
+    assert.equal(first.total, secondPage.total);
+    assert.equal(secondPage.data.length, 1);
+    assert.notEqual(first.data[0]._id, secondPage.data[0]._id);
+    assert.ok(first.data[0].pricePerKg < last.data[0].pricePerKg);
+    assert.equal((await browse("areas?q=district&active=false&sort=name")).total, 1);
+    assert.equal((await browse("centers?q=Uttara&active=true&sort=address")).total, 1);
+    assert.equal((await browse("operators?q=unassigned&active=true&sort=name&areas=" + area)).total, 1);
+    assert.equal((await browse("operators?q=unassigned", operator)).total, 0);
+    await call("/api/operators?active=true", customer, undefined, 403);
+  });
+  await t.test("payment dates, transaction IDs, amounts and ownership", async () => {
+    const query = "payments?q=" + number + "&from=2026-01-01&to=2026-01-01&paymentStatus=PAID&sort=paidAt";
+    assert.equal((await browse(query)).data[0].reference, session.payment_intent.id);
+    assert.equal((await browse(query, other)).total, 0);
+    assert.equal((await browse("payments?q=" + session.payment_intent.id, customer)).total, 1);
+    assert.equal((await browse("payments?paymentStatus=FAILED")).total, 1);
+    assert.equal((await browse("payments?sort=amount&order=asc&limit=1")).data[0].amount, 750);
+    assert.equal((await browse("payments?to=2025-12-31")).total, 0);
+  });
+  await t.test("processing filters, weight sorts, pagination and isolation", async () => {
+    const query = "recycling?q=Glass&processingStatus=PROCESSED&center=" + center +
+      "&category=" + cats[0]._id + "&limit=1";
+    const result = await browse(query + "&sort=processedGrams&page=2", operator);
+    assert.equal(result.total, 2);
+    assert.equal(result.data[0].processedGrams, 200);
+    assert.equal(result.data[0].actualGrams, 500);
+    assert.equal((await browse(query + "&sort=discardedGrams")).data[0].discardedGrams, 200);
+    assert.equal((await browse(query + "&sort=grams")).data[0].grams, 300);
+    assert.equal((await browse(query + "&sort=actualGrams", unassigned)).total, 0);
+    assert.equal((await browse("recycling?request=" + request._id, other)).total, 0);
+    assert.equal(result.data[0].pickup, undefined);
+  });
+  await t.test("invalid browse parameters rejected and search is literal", async () => {
+    for (const route of ["requests?sort=customer", "requests?limit=101", "requests?page=0",
+      "requests?order=random", "requests?status=OTHER", "requests?area=bad", "requests?pickupDate=2026-02-30",
+      "payments?from=2026-03-01&to=2026-02-01", "payments?paymentStatus=OTHER",
+      "recycling?processingStatus=bad", "categories?active=1", "requests?q=" + "a".repeat(81)])
+      await call("/api/" + route, admin, undefined, 400);
+    assert.equal((await browse("requests?q=.*")).total, 0);
   });
   await call(
     "/api/operators/" + profile._id,
