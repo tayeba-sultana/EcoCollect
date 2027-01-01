@@ -30,6 +30,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     STRIPE_SECRET_KEY: "sk_test_mock",
     STRIPE_WEBHOOK_SECRET: "whsec_mock",
     CHAT_BACKEND: "off",
+    CHAT_MODE: "generative",
     MONGODB_URI: rs.getUri("test"),
     BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
     BETTER_AUTH_URL: "http://localhost:5000",
