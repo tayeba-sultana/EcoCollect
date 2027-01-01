@@ -5,6 +5,7 @@ import { resolvePaymentStatus } from "./payment-status.mjs";
 import { allow, scope, users } from "./auth.mjs";
 import {
   Request,
+  WasteUpload,
   Category,
   Area,
   Center,
@@ -67,11 +68,21 @@ workflow.post(
       _id: { $in: input.items.map((x) => x.category) },
       active: true,
     }).session(session);
-    const items = input.items.map((x) => {
+    const items = [];
+    for (const { uploadId, ...x } of input.items) {
       const cat = categories.find((c) => c.id === x.category);
       check(cat, 400, "Invalid waste category");
-      return { ...x, name: cat.name, pricePerKg: cat.pricePerKg };
-    });
+      const item = { ...x, name: cat.name, pricePerKg: cat.pricePerKg };
+      if (uploadId) {
+        const upload = await WasteUpload.findOneAndDelete({
+          _id: uploadId, customer: actor._id, category: cat._id,
+          expiresAt: { $gt: new Date() },
+        }).session(session);
+        check(upload, 400, "Invalid or expired waste photo. Please upload again.");
+        item.image = upload.image;
+      }
+      items.push(item);
+    }
     return record(
       new Request({
         ...input,

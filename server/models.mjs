@@ -16,6 +16,9 @@ const base = {
 };
 export const Category = model("Category", {
   ...base,
+  description: String,
+  examples: [String],
+  image: String,
   pricePerKg: { type: Number, required: true, min: 0 },
 });
 export const Area = model("Area", base);
@@ -27,10 +30,18 @@ for (const m of [Category, Area, Center])
   );
 export const Operator = model("Operator", {
   name: String,
+  phone: String,
+  image: String,
   email: String,
   user: { type: O, unique: true, required: true },
   areas: [O],
   active: { type: Boolean, default: true },
+});
+export const WasteUpload = model("WasteUpload", {
+  customer: O,
+  category: O,
+  image: String,
+  expiresAt: { type: Date, expires: 0 },
 });
 export const paymentStatuses = ["UNPAID", "PENDING", "PAID", "FAILED"];
 export const Request = model(
@@ -60,6 +71,8 @@ export const Request = model(
         name: String,
         pricePerKg: Number,
         estimatedGrams: Number,
+        description: String,
+        image: String,
         actualGrams: Number,
         discardedGrams: { type: Number, default: 0 },
         recycledGrams: { type: Number, default: 0 },

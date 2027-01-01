@@ -1,5 +1,7 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
+import Image from "next/image";
+import { type Photo, PhotoField, sendPhoto } from "./Photo";
 import { useRouter } from "next/navigation";
 import {
   api,
@@ -18,6 +20,22 @@ export function Book() {
     [area, choose] = useState(""),
     [address, write] = useState(""),
     [review, show] = useState(false);
+  const [photos, setPhotos] = useState<Record<string, Photo | undefined>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const previews = useRef(new Set<string>());
+  useEffect(() => {
+    const urls = previews.current;
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+  function changePhoto(id: string, photo?: Photo) {
+    const old = photos[id];
+    if (old) {
+      URL.revokeObjectURL(old.src);
+      previews.current.delete(old.src);
+    }
+    if (photo) previews.current.add(photo.src);
+    setPhotos({ ...photos, [id]: photo });
+  }
   if (!data) return <State error={error} />;
   if (!data.categories.length || !data.areas.length)
     return <State empty="No service available yet." />;
@@ -35,13 +53,26 @@ export function Book() {
           e.preventDefault();
           if (!review) return show(true);
           run(async () => {
+            const items = [];
+            for (const { _id } of selected) {
+              const photo = photos[_id];
+              const upload =
+                photo &&
+                (await sendPhoto<{ uploadId: string }>(
+                  "/categories/" + _id + "/waste-image",
+                  photo,
+                ));
+              items.push({
+                category: _id,
+                estimatedGrams: grams(_id),
+                description: notes[_id]?.trim() || undefined,
+                uploadId: upload?.uploadId,
+              });
+            }
             const r = await api<Pickup>("/requests", {
               area,
               address,
-              items: selected.map((c) => ({
-                category: c._id,
-                estimatedGrams: grams(c._id),
-              })),
+              items,
             });
             router.replace("/dashboard/requests/" + r._id);
           }, "Pickup requested");
@@ -55,6 +86,17 @@ export function Book() {
             {selected.map((x) => (
               <div key={x._id}>
                 {x.name} · {weights[x._id]} kg × {money(x.pricePerKg)}
+                {notes[x._id] && <p className="break-words">{notes[x._id]}</p>}
+                {photos[x._id] && (
+                  <Image
+                    unoptimized
+                    src={photos[x._id]!.src}
+                    alt={x.name}
+                    width={150}
+                    height={100}
+                    className="rounded-xl"
+                  />
+                )}
               </div>
             ))}
           </>
@@ -92,20 +134,41 @@ export function Book() {
             </small>
             <div className="tiles">
               {data.categories.map((x) => (
-                <label key={x._id}>
-                  {x.name} · {money(x.pricePerKg)}/kg
-                  <input
-                    type="number"
-                    min=".001"
-                    step=".001"
-                    max="1000"
-                    placeholder="kg"
-                    value={weights[x._id] ?? ""}
-                    onChange={(e) =>
-                      set({ ...weights, [x._id]: e.target.value })
-                    }
-                  />
-                </label>
+                <div key={x._id} className="stack">
+                  <label>
+                    {x.name} · {money(x.pricePerKg)}/kg
+                    <input
+                      type="number"
+                      min=".001"
+                      step=".001"
+                      max="1000"
+                      placeholder="kg"
+                      value={weights[x._id] ?? ""}
+                      onChange={(e) =>
+                        set({ ...weights, [x._id]: e.target.value })
+                      }
+                    />
+                  </label>
+                  {Number(weights[x._id]) > 0 && (
+                    <>
+                      <label>
+                        {x.name} description (optional)
+                        <textarea
+                          maxLength={500}
+                          value={notes[x._id] ?? ""}
+                          onChange={(e) =>
+                            setNotes({ ...notes, [x._id]: e.target.value })
+                          }
+                        />
+                      </label>
+                      <PhotoField
+                        label={x.name + " photo (optional)"}
+                        photo={photos[x._id]}
+                        change={(photo) => changePhoto(x._id, photo)}
+                      />
+                    </>
+                  )}
+                </div>
               ))}
             </div>
           </>
@@ -117,6 +180,7 @@ export function Book() {
             type="button"
             className="secondary"
             onClick={() => show(false)}
+            disabled={busy}
           >
             Edit pickup
           </button>
@@ -125,7 +189,11 @@ export function Book() {
           className="action"
           disabled={busy || !selected.length || selected.length > 30}
         >
-          {review ? "Confirm request" : "Review pickup"}
+          {busy
+            ? "Submitting pickup…"
+            : review
+              ? "Confirm request"
+              : "Review pickup"}
         </button>
       </form>
     </>

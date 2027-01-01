@@ -7,7 +7,18 @@ export const distinct = (items) =>
   new Set(items.map((x) => x.category)).size === items.length;
 export const lines = (field) =>
   z
-    .array(z.strictObject({ category: id, [field]: grams }))
+    .array(
+      z.strictObject({
+        category: id,
+        [field]: grams,
+        ...(field === "estimatedGrams"
+          ? {
+              description: z.string().trim().max(500).optional(),
+              uploadId: id.optional(),
+            }
+          : {}),
+      }),
+    )
     .min(1)
     .max(30)
     .refine(distinct, "Duplicate category");

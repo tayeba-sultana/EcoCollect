@@ -1,5 +1,6 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { PhotoField, type Photo, sendPhoto, usePhotoCleanup } from "./Photo";
 import Link from "next/link";
 import { api, clear, home, type User, useAction, useSession } from "./core";
 function redirect(user: User) {
@@ -13,6 +14,8 @@ function redirect(user: User) {
 export function Account({ mode }: { mode: string }) {
   const { data, mutate } = useSession(),
     { busy, run } = useAction();
+  const [photo, change] = useState<Photo>();
+  usePhotoCleanup(photo);
   const user = data?.user,
     edit = mode === "profile",
     signup = mode === "register";
@@ -29,6 +32,31 @@ export function Account({ mode }: { mode: string }) {
       <div className="panel mx-auto max-w-md w-[94%]">
         <div className="kicker">EcoCollect</div>
         <h2>{heading}</h2>
+        {edit && user && user.role !== "admin" && (
+          <fieldset disabled={busy} className="stack mb-5">
+            <PhotoField
+              label={user.image ? "Replace profile photo" : "Profile photo"}
+              current={user.image}
+              photo={photo}
+              change={change}
+            />
+            {photo && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() =>
+                  run(async () => {
+                    await sendPhoto("/profile/image", photo);
+                    await mutate();
+                    change(undefined);
+                  }, "Profile photo updated")
+                }
+              >
+                {busy ? "Uploading…" : "Save photo"}
+              </button>
+            )}
+          </fieldset>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();

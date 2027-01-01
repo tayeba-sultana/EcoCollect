@@ -196,6 +196,16 @@ export function Public({ section }: { section: string }) {
                     : Package;
                 return (
                   <div className="panel" key={c._id}>
+                    {c.image && (
+                      <Image
+                        unoptimized
+                        src={c.image}
+                        alt={c.name}
+                        width={640}
+                        height={360}
+                        className="w-full aspect-video object-cover rounded-xl mb-4"
+                      />
+                    )}
                     <div className="flex items-center justify-between">
                       <span className="symbol">
                         <Icon />
@@ -205,8 +215,19 @@ export function Public({ section }: { section: string }) {
                       </span>
                     </div>
                     <h3>{c.name}</h3>
+                    {c.description && (
+                      <p className="break-words">{c.description}</p>
+                    )}
                     <details>
-                      <summary className="accent">Pickup details</summary>
+                      <summary className="accent">
+                        Category and pickup details
+                      </summary>
+                      {!!c.examples?.length && (
+                        <p className="break-words">
+                          <strong>Accepted items</strong> ·{" "}
+                          {c.examples.join(", ")}
+                        </p>
+                      )}
                       <p>
                         Pack {c.name.toLowerCase()} separately. A 5 kg pickup
                         costs {money(c.pricePerKg * 5)} at this rate.

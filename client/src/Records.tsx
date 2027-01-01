@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { PhotoField, type Photo, usePhotoCleanup } from "./Photo";
 import Link from "next/link";
 import {
   type Page,
@@ -154,7 +155,9 @@ export function Records({
             >
               <option value="">All payment statuses</option>
               {["UNPAID", "PENDING", "PAID", "FAILED"].map((value) => (
-                <option key={value} value={value}>{title(value)}</option>
+                <option key={value} value={value}>
+                  {title(value)}
+                </option>
               ))}
             </select>
           )}
@@ -222,7 +225,9 @@ export function Records({
                           <span className="badgeEco">{title(r.status)}</span>
                         </td>
                         <td>
-                          <span className="badgeEco">{title(r.paymentStatus)}</span>
+                          <span className="badgeEco">
+                            {title(r.paymentStatus)}
+                          </span>
                         </td>
                         <td>
                           {money(r.finalFee ?? r.estimatedFee)}
@@ -343,6 +348,8 @@ function Editor({
   const operator = kind === "operators",
     catalog = useData<Catalog>(operator ? "/public" : null),
     { busy, run } = useAction();
+  const [photo, change] = useState<Photo>();
+  usePhotoCleanup(photo);
   return (
     <form
       className="soft rounded-xl p-5 stack"
@@ -351,12 +358,21 @@ function Editor({
         const fd = new FormData(e.currentTarget);
         const input: Record<string, unknown> = Object.fromEntries(fd);
         if (operator) input.areas = fd.getAll("areas");
-        if (kind === "categories")
+        const form = new FormData();
+        if (kind === "categories") {
           input.pricePerKg = Math.round(Number(input.pricePerKg) * 100);
+          input.active = input.active === "true";
+          input.examples = String(input.examples)
+            .split(/[,\n]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          form.set("data", JSON.stringify(input));
+          if (photo) form.set("image", photo.file);
+        }
         run(async () => {
           await api(
             "/" + kind + (row ? "/" + row._id : ""),
-            input,
+            kind === "categories" ? form : input,
             row ? "PATCH" : "POST",
           );
           await refresh();
@@ -376,17 +392,53 @@ function Editor({
         </label>
       )}
       {kind === "categories" && (
-        <label>
-          BDT per kg
-          <input
-            name="pricePerKg"
-            type="number"
-            required
-            min=".01"
-            step=".01"
-            defaultValue={row ? row.pricePerKg / 100 : undefined}
+        <fieldset disabled={busy} className="stack">
+          <label>
+            Description
+            <textarea
+              name="description"
+              required
+              maxLength={1000}
+              defaultValue={row?.description}
+            />
+          </label>
+          <label>
+            Accepted waste examples (one per line or comma-separated)
+            <textarea
+              name="examples"
+              required
+              defaultValue={row?.examples?.join("\n")}
+            />
+          </label>
+          <PhotoField
+            label={row?.image ? "Replace category image" : "Category image"}
+            current={row?.image}
+            required={!row}
+            photo={photo}
+            change={change}
           />
-        </label>
+          <small>
+            Use a photo of the material without people, faces or silhouettes.
+          </small>
+          <label>
+            Status
+            <select name="active" defaultValue={String(row?.active ?? true)}>
+              <option value="true">Active</option>
+              <option value="false">Inactive</option>
+            </select>
+          </label>
+          <label>
+            BDT per kg
+            <input
+              name="pricePerKg"
+              type="number"
+              required
+              min=".01"
+              step=".01"
+              defaultValue={row ? row.pricePerKg / 100 : undefined}
+            />
+          </label>
+        </fieldset>
       )}
       {kind === "centers" && (
         <label>
@@ -439,7 +491,7 @@ function Editor({
       )}
       <div>
         <button disabled={busy} className="action">
-          Save
+          {busy ? "Saving…" : "Save"}
         </button>{" "}
         <button className="secondary" type="button" onClick={close}>
           Cancel

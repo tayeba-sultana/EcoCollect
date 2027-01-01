@@ -1,5 +1,6 @@
 "use client";
 import { useParams } from "next/navigation";
+import Image from "next/image";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -126,7 +127,14 @@ export function Details() {
             <tbody>
               {r.items.map((x) => (
                 <tr key={x.category}>
-                  <td>{x.name}</td>
+                  <td>
+                    {x.name}
+                    {x.description && <div className="max-w-56 whitespace-normal break-words text-sm">{x.description}</div>}
+                    {x.image && <a href={x.image} target="_blank" rel="noopener noreferrer">
+                      <Image unoptimized src={x.image} width={96} height={72}
+                        className="mt-2 rounded-lg" alt={"View " + x.name + " photo"} />
+                    </a>}
+                  </td>
                   <td>{money(x.pricePerKg)}</td>
                   <td>{x.estimatedGrams} g</td>
                   <td>{x.actualGrams ? x.actualGrams + " g" : "—"}</td>
@@ -287,7 +295,7 @@ export function Details() {
                 required
               />
             </label>
-            <button className="secondary">Upload proof</button>
+            <button className="secondary">{busy ? "Uploading…" : "Upload proof"}</button>
           </form>
         )}
         {operator && status === "SCHEDULED" && (

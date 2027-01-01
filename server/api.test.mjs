@@ -1,4 +1,6 @@
 import test from "node:test";
+import sharp from "sharp";
+import { v2 as cloud } from "cloudinary";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
@@ -22,6 +24,9 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   const origin = "http://localhost:3000";
   Object.assign(process.env, {
     NODE_ENV: "test",
+    CLOUDINARY_CLOUD_NAME: "mock",
+    CLOUDINARY_API_KEY: "mock",
+    CLOUDINARY_API_SECRET: "mock",
     STRIPE_SECRET_KEY: "sk_test_mock",
     STRIPE_WEBHOOK_SECRET: "whsec_mock",
     GEMINI_API_KEY: "",
@@ -50,11 +55,11 @@ test("authenticated collection lifecycle and authorization", async (t) => {
       method,
       headers: {
         origin,
-        "content-type": "application/json",
+        ...(body instanceof FormData ? {} : { "content-type": "application/json" }),
         ...(cookie ? { cookie } : {}),
         ...(token ? { authorization: "Bearer " + token } : {}),
       },
-      body: JSON.stringify(body),
+      body: body instanceof FormData ? body : JSON.stringify(body),
     });
     const data = await response.json();
     assert.equal(
@@ -69,6 +74,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
         .join("; ");
     return data;
   }
+  const cookies = new Map();
   async function login(email) {
     const cookie = await call("/api/auth/sign-in/email", null, {
       email,
@@ -92,6 +98,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
       cookie,
     );
     assert.ok(token);
+    cookies.set(token, cookie);
     return token;
   }
   await call("/health");
@@ -128,9 +135,89 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   await call("/api/operators", customer, staff, 403);
   const profile = await call("/api/operators", admin, staff, 201);
   const operator = await login(staff.email);
+  const spare = { ...staff, email: "unassigned@example.com" };
+  await call("/api/operators", admin, spare, 201);
+  const unassigned = await login(spare.email);
+  const uploaded = [];
+  let hostFailure = false;
+  t.mock.method(cloud.uploader, "upload_stream", (_, done) => ({
+    end(buffer) {
+      if (hostFailure) return done(new Error("Mock service unavailable"));
+      uploaded.push(buffer);
+      done(null, { secure_url: "https://res.cloudinary.com/mock/image/upload/" + uploaded.length + ".jpg" });
+    },
+  }));
+  const pixel = sharp({ create: { width: 5, height: 4, channels: 3, background: "green" } });
+  const png = await pixel.png().toBuffer();
+  function photo(data, bytes = png, type = "image/png") {
+    const form = new FormData();
+    if (data) form.set("data", JSON.stringify(data));
+    form.set("image", new Blob([bytes], { type }), "photo");
+    return form;
+  }
+  const category = {
+    name: "Metal", pricePerKg: 120, description: "Clean metal packaging",
+    examples: ["Cans", "Tins"], active: true,
+  };
+  const categories = "/api/categories";
+  await call(categories, customer, photo(category), 403);
+  await call(categories, admin, category, 400);
+  await call(categories, admin, { ...category, image: "https://example.invalid" }, 400);
+  const metal = await call(categories, admin, photo(category), 201);
+  assert.ok(metal.image);
+  const metalPath = categories + "/" + metal._id;
+  const replace = await call(metalPath, admin, photo({ name: "Metals" }), 200, "PATCH");
+  assert.notEqual(replace.image, metal.image);
+  const catalog = async () => (await call("/api/public")).categories.find((x) => x._id === metal._id);
+  assert.deepEqual((await catalog()).examples, category.examples);
+  assert.equal((await catalog()).image, replace.image);
+  await call(metalPath, admin, { active: false }, 200, "PATCH");
+  assert.equal(await catalog(), undefined);
+  await call(metalPath + "/waste-image", customer, photo(), 404);
+  const avatar = "/api/profile/image";
+  await call(avatar, admin, photo(), 403);
+  await call(avatar, customer, photo(null, Buffer.from("invalid")), 400);
+  await call(avatar, customer, photo(null, png, "image/jpeg"), 400);
+  await call(avatar, customer, photo(null, Buffer.alloc(3000001)), 400);
+  await call(avatar, customer, { image: "https://example.invalid" }, 400);
+  await call("/api/auth/update-user", null, { image: "https://example.invalid" },
+    400, "POST", cookies.get(customer));
+  assert.equal(uploaded.length, 2);
+  for (const actor of [customer, operator]) {
+    const first = await call(avatar, actor, photo(null, await pixel.jpeg().toBuffer(), "image/jpeg"));
+    const second = await call(avatar, actor, photo(null, await pixel.webp().toBuffer(), "image/webp"));
+    assert.notEqual(first.image, second.image);
+    const cookie = cookies.get(actor);
+    hostFailure = true;
+    await call(avatar, actor, photo(), 502);
+    hostFailure = false;
+    const account = await call("/api/auth/get-session", null, undefined, 200, "GET", cookie);
+    assert.equal(account.user.image, second.image);
+    if (actor === operator) {
+      await call("/api/auth/update-user", null, { name: "Updated Driver", phone: "01234567890" },
+        200, "POST", cookie);
+      const synced = await call("/api/operators/" + profile._id, admin);
+      assert.equal(synced.name, "Updated Driver");
+      assert.equal(synced.phone, "01234567890");
+      assert.equal(synced.image, second.image);
+    }
+  }
+  const waste = categories + "/" + cats[0]._id + "/waste-image";
+  await call(waste, operator, photo(), 403);
+  const { uploadId } = await call(waste, customer, photo(), 201);
+  const submit = (actor, lines, expected = 400) =>
+    call("/api/requests", actor, { area, items: lines, address: "House 1" }, expected);
+  await submit(other, [{ ...items[0], uploadId }]);
+  await submit(customer, [{ ...items[1], uploadId }]);
+  await submit(customer, [{ ...items[0], image: metal.image }]);
+  const withPhoto = { ...items[0], uploadId, description: "Sorted separately" };
   const create = () =>
     call("/api/requests", customer, { area, items, address: "House 1" }, 201);
-  const request = await create();
+  const request = await submit(customer, [withPhoto, items[1]], 201);
+  await submit(customer, [withPhoto]);
+  assert.ok(request.items[0].image);
+  assert.equal(request.items[0].description, withPhoto.description);
+  assert.equal(request.items[1].image, undefined);
   assert.equal(request.paymentStatus, "UNPAID");
   assert.equal(request.estimatedFee, 1500);
   const path = "/api/requests/" + request._id;
@@ -147,10 +234,25 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     call(path + "/status", token, { status, ...extra }, expected, "PATCH");
   await change(customer, "APPROVED", { operator: profile.user }, 403);
   await change(admin, "APPROVED", { operator: profile.user });
+  for (const actor of [admin, customer, operator])
+    assert.equal((await call(path, actor)).items[0].image, request.items[0].image);
+  await call(path + "/proof", operator, photo(), 404);
   await change(operator, "COLLECTED", {}, 409);
   await change(operator, "SCHEDULED", {
     scheduledAt: new Date(Date.now() + 3600000).toISOString(),
   });
+  await call(path + "/proof", customer, photo(), 403);
+  await call(path, unassigned, undefined, 404);
+  await call(path + "/proof", unassigned, photo(), 404);
+  const proof = await call(path + "/proof", operator, photo());
+  assert.ok(proof.proof);
+  assert.equal((await call(path, customer)).proof, proof.proof);
+  const replacement = await call(path + "/proof", operator, photo());
+  assert.notEqual(replacement.proof, proof.proof);
+  const afterProof = await call(path, admin);
+  assert.equal(afterProof.proof, replacement.proof);
+  assert.equal(afterProof.items[0].image, request.items[0].image);
+  for (const buffer of uploaded) assert.equal((await sharp(buffer).metadata()).format, "jpeg");
   await change(operator, "COLLECTED");
   const billed = await change(operator, "AWAITING_PAYMENT", {
     items: items.map(({ category }) => ({ category, actualGrams: 500 })),

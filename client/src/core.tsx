@@ -8,9 +8,13 @@ export interface User {
   role: "admin" | "customer" | "operator";
   name: string;
   phone?: string;
+  image?: string;
   email: string;
 }
 export type Row = {
+  description?: string;
+  examples?: string[];
+  image?: string;
   _id: string;
   name: string;
   active: boolean;
@@ -40,6 +44,8 @@ export interface Pickup extends Row {
   estimatedFee: number;
   finalFee: number;
   items: {
+    description?: string;
+    image?: string;
     name: string;
     category: string;
     estimatedGrams: number;

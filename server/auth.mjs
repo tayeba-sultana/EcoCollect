@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { jwt } from "better-auth/plugins";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { jwtVerify, createLocalJWKSet, errors } from "jose";
 import { z } from "zod";
 import { check, id } from "./domain.mjs";
@@ -64,6 +65,13 @@ export const auth = betterAuth({
     },
   },
   account: { accountLinking: { enabled: false } },
+  hooks: {
+    before: createAuthMiddleware(async (ctx) => {
+      if (["/update-user", "/sign-up/email"].includes(ctx.path) &&
+          ctx.body?.image !== undefined)
+        throw new APIError("BAD_REQUEST", { message: "Use the profile image uploader" });
+    }),
+  },
   user: {
     additionalFields: {
       phone: {
@@ -77,6 +85,15 @@ export const auth = betterAuth({
   },
   databaseHooks: {
     user: {
+      update: {
+        after: async (user) => {
+          if (user.role === "operator")
+            await mongoose.models.Operator.updateOne(
+              { user: user.id },
+              { $set: { name: user.name, phone: user.phone, email: user.email } },
+            );
+        },
+      },
       create: {
         before: async (user) => ({
           data: { ...user, role: roleContext.getStore() ?? "customer" },

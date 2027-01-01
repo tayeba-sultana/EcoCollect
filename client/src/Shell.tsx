@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
+import Image from "next/image";
 import { Leaf, Menu, X, MessageCircle, Send, ChevronDown } from "lucide-react";
 import { Toaster } from "sonner";
 import { api, useSession, root, home, clear, useAction } from "./core";
@@ -59,7 +60,20 @@ export default function Shell({ children }: { children: ReactNode }) {
             ) : user ? (
               <details key={path} className="relative">
                 <summary className="secondary cursor-pointer">
-                  {user.name.split(" ")[0]} <ChevronDown size={15} />
+                  {user.image && (
+                    <Image
+                      unoptimized
+                      src={user.image}
+                      alt="Profile"
+                      width={32}
+                      height={32}
+                      className="size-8 rounded-full object-cover"
+                    />
+                  )}
+                  <span className={user.image ? "max-sm:hidden" : ""}>
+                    {user.name.split(" ")[0]}
+                  </span>
+                  <ChevronDown size={15} />
                 </summary>
                 <div className="panel absolute right-0 grid gap-4 w-48">
                   <Link href={home(user)}>Dashboard</Link>

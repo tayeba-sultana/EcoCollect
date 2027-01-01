@@ -16,12 +16,12 @@ import { authenticate, allow, scope, provision, users, oid } from "./auth.mjs";
 import { id, name, address, check, transitions } from "./domain.mjs";
 import { workflow } from "./workflow.mjs";
 export const api = Router();
-import { publicApi, proof } from "./services.mjs";
+import { publicApi, uploads, categoryForm, hostImage } from "./services.mjs";
 import { checkout } from "./stripe.mjs";
 import { legacyIds, resolvePaymentStatus } from "./payment-status.mjs";
 api.use(publicApi);
 api.use(authenticate);
-api.use(checkout, proof);
+api.use(checkout, uploads);
 api.use(workflow);
 const admin = allow("admin");
 const flag = z.enum(["true", "false"]).transform((v) => v === "true");
@@ -112,7 +112,11 @@ for (const [path, Model, extra] of [
   [
     "categories",
     Category,
-    { pricePerKg: z.number().int().min(1).max(100000000) },
+    {
+      pricePerKg: z.number().int().min(1).max(100000000),
+      description: z.string().trim().min(1).max(1000),
+      examples: z.array(z.string().trim().min(1).max(100)).min(1).max(30),
+    },
   ],
   ["areas", Area, {}],
   ["centers", Center, { address }],
@@ -126,23 +130,42 @@ for (const [path, Model, extra] of [
     "name",
     ...(Model === Category ? ["pricePerKg"] : []),
   ]);
-  api.post("/" + path, admin, async (req, res) =>
-    res.status(201).json(await Model.create(schema.parse(req.body))),
-  );
+  api.post("/" + path, admin, ...(Model === Category ? [categoryForm] : []), async (req, res) => {
+    const input = schema.parse(catalogBody(req));
+    if (Model === Category) {
+      check(req.file, 400, "Choose a category image");
+      input.image = await hostImage(req.file);
+    }
+    res.status(201).json(await Model.create(input));
+  });
   manage(path, Model, schema.partial());
+}
+function catalogBody(req) {
+  if (!req.is("multipart/form-data")) return req.body;
+  const { data } = z.strictObject({ data: z.string().optional() }).parse(req.body);
+  try {
+    return JSON.parse(data ?? "{}");
+  } catch {
+    check(false, 400, "Invalid category information");
+  }
 }
 function manage(path, Model, schema) {
   api
     .route("/" + path + "/:id")
-    .patch(admin, update)
+    .patch(admin, ...(Model === Category ? [categoryForm] : []), update)
     .delete(admin, update);
   async function update(req, res) {
     const changes =
-      req.method === "DELETE" ? { active: false } : schema.parse(req.body);
+      req.method === "DELETE" ? { active: false } : schema.parse(catalogBody(req));
+    const key = id.parse(req.params.id);
+    if (Model === Category && req.file) {
+      check(await Category.exists({ _id: key }), 404, "Category unavailable");
+      changes.image = await hostImage(req.file);
+    }
     check(Object.keys(changes).length);
     if (changes.areas) await validateAreas(changes.areas);
     const item = await Model.findByIdAndUpdate(
-      id.parse(req.params.id),
+      key,
       { $set: changes },
       { returnDocument: "after", runValidators: true },
     );
