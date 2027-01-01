@@ -25,11 +25,13 @@ const sorts: Record<string, Choice[]> = {
 const hints: Filters = {
   requests: "Request # or customer name",
   operators: "Name or email",
+  customers: "Name or email",
   payments: "Request # or transaction ID",
   recycling: "Waste category",
   areas: "Area name",
   centers: "Name or address",
   categories: "Category name",
+  notifications: "Notification message",
 };
 async function options(path: string) {
   const rows: Row[] = [];
@@ -98,8 +100,12 @@ export function RecordFilters({
     requests = kind === "requests",
     recycling = kind === "recycling";
   const manage = ["categories", "operators", "areas", "centers"].includes(kind);
+  const customers = kind === "customers";
+  const notifications = kind === "notifications";
   const fields: Choice[] = sorts[kind] ?? [["createdAt", "Creation date"]];
-  const available = manage ? [...fields, ["name", "Name"] as Choice] : fields;
+  const available = manage || customers
+    ? [...fields, ["name", "Name"] as Choice]
+    : fields;
   if (kind === "categories") available.push(["pricePerKg", "Price per kg"]);
   if (kind === "centers") available.push(["address", "Address"]);
   const set = (key: string, value: string) =>
@@ -155,10 +161,15 @@ export function RecordFilters({
           {...input("q")}
         />
       </label>
-      {manage &&
+      {(manage || customers) &&
         select("active", "Status", [
           ["true", "Active"],
           ["false", "Inactive"],
+        ])}
+      {notifications &&
+        select("read", "Read status", [
+          ["false", "Unread"],
+          ["true", "Read"],
         ])}
       {requests && select("status", "Request status", statuses(stages))}
       {admin &&

@@ -31,7 +31,7 @@ const info = {
   privacy: [
     "Privacy policy",
     "EcoCollect stores account details, contact information, collection addresses, submitted photos, activity and transaction references. Authorized staff use them to coordinate and document pickups.",
-    "Sessions use cookies. Google handles optional sign-in, Stripe processes test checkout, Cloudinary hosts uploaded images and Gemini receives assistant messages. Avoid sharing private information in messages or photos. Edit account details in your profile.",
+    "Sessions use cookies. Google handles optional sign-in, Stripe processes test checkout, and Cloudinary hosts uploaded images. The recycling assistant runs locally on the EcoCollect server for sorting and pickup guidance; it uses public waste-category context and rejects personal or payment-related questions. Avoid sharing private information in messages or photos. Edit account details in your profile.",
   ],
   terms: [
     "Terms of use",

@@ -13,6 +13,7 @@ import {
   BriefcaseBusiness,
   Factory,
   Boxes,
+  Users,
 } from "lucide-react";
 import {
   Notice,
@@ -111,6 +112,7 @@ function Side({ user }: { user: User }) {
     areas: MapPin,
     operators: BriefcaseBusiness,
     centers: Factory,
+    customers: Users,
     notifications: Bell,
     profile: Settings,
   };
@@ -120,7 +122,7 @@ function Side({ user }: { user: User }) {
     "notifications",
     "profile",
     ...(user.role === "admin"
-      ? ["categories", "areas", "operators", "centers", "payments", "recycling"]
+      ? ["categories", "areas", "operators", "centers", "customers", "payments", "recycling"]
       : user.role === "operator"
         ? ["recycling"]
         : ["request-pickup", "payments"]),

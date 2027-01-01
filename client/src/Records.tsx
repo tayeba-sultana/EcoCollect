@@ -70,7 +70,8 @@ export function Records({
     await mutate();
   };
   const requests = kind === "requests",
-    operator = kind === "operators";
+    operator = kind === "operators",
+    customers = kind === "customers";
   return (
     <section className="panel stack">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -146,6 +147,8 @@ export function Records({
                   ? ["Pickup", "Request status", "Payment status", "Fee", ""]
                   : manage
                     ? ["Name", "Details", "Status", ""]
+                    : customers
+                      ? ["Name", "Email", "Registered", "Status", ""]
                     : kind === "notifications"
                       ? ["Notice", "Received", ""]
                       : kind === "payments"
@@ -300,6 +303,39 @@ export function Records({
                               </button>
                             </>
                           )}
+                        </td>
+                      </>
+                    ) : customers ? (
+                      <>
+                        <td>{r.name}</td>
+                        <td className="break-all">{r.email}</td>
+                        <td>{date(r.createdAt)}</td>
+                        <td>{r.active === false ? "Inactive" : "Active"}</td>
+                        <td>
+                          <button
+                            className="secondary"
+                            disabled={busy}
+                            onClick={() => {
+                              const active = r.active === false;
+                              if (
+                                confirm(
+                                  (active ? "Activate " : "Deactivate ") +
+                                    (r.name || "this customer") +
+                                    "?",
+                                )
+                              )
+                                run(async () => {
+                                  await api(
+                                    "/customers/" + r._id,
+                                    { active: !active },
+                                    "PATCH",
+                                  );
+                                  await refresh();
+                                }, active ? "Customer activated" : "Customer deactivated");
+                            }}
+                          >
+                            {r.active === false ? "Activate" : "Deactivate"}
+                          </button>
                         </td>
                       </>
                     ) : kind === "notifications" ? (
