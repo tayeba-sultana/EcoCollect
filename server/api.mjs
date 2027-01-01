@@ -16,12 +16,13 @@ import { authenticate, allow, scope, provision, users, oid } from "./auth.mjs";
 import { id, name, address, check, transitions } from "./domain.mjs";
 import { workflow } from "./workflow.mjs";
 export const api = Router();
-import { publicApi, uploads, categoryForm, hostImage } from "./services.mjs";
+import { publicApi, uploads, categoryForm, hostImage, requestView } from "./services.mjs";
 import { checkout } from "./stripe.mjs";
 import { legacyIds, resolvePaymentStatus } from "./payment-status.mjs";
 import { dashboard } from "./analytics.mjs";
 api.use(publicApi);
 api.use(authenticate);
+api.use(allow("admin", "operator", "customer"));
 api.use(checkout, uploads);
 api.use(workflow);
 const admin = allow("admin");
@@ -50,11 +51,12 @@ const joinRequest = [
   { $lookup: { from: Request.collection.name, localField: "request", foreignField: "_id", as: "pickup" } },
   { $set: { pickup: { $first: "$pickup" } } },
 ];
-function paymentFields(status, period) {
+function paymentFields(status, period, assignment) {
   return [
     { $set: { paidAt: { $ifNull: ["$paidAt", "$createdAt"] } } },
     ...(period ? [{ $match: { paidAt: period } }] : []),
     ...joinRequest,
+    ...assignment,
     { $set: { paymentStatus: { $ifNull: ["$pickup.paymentStatus", {
       $switch: {
         branches: [
@@ -74,9 +76,10 @@ function paymentFields(status, period) {
     ...(status ? [{ $match: { paymentStatus: status } }] : []),
   ];
 }
-function recyclingFields(status) {
+function recyclingFields(status, assignment) {
   return [
     ...joinRequest,
+    ...assignment,
     { $set: {
       line: { $first: { $filter: {
         input: "$pickup.items", as: "item", cond: { $eq: ["$$item.category", "$category"] },
@@ -88,15 +91,22 @@ function recyclingFields(status) {
       processedGrams: { $add: ["$grams", "$discardedGrams"] },
       processingStatus: { $switch: {
         branches: [
-          { case: { $not: [{ $isNumber: "$line.actualGrams" }] }, then: "UNKNOWN" },
+          { case: { $not: [{ $gt: ["$line.actualGrams", 0] }] }, then: "PENDING" },
           { case: { $eq: [{ $sum: ["$line.recycledGrams", "$line.discardedGrams"] }, "$line.actualGrams"] }, then: "PROCESSED" },
         ],
-        default: "PARTIAL",
+        default: "PENDING",
       } },
     } },
     { $unset: ["pickup", "line"] },
     ...(status ? [{ $match: { processingStatus: status } }] : []),
   ];
+}
+function linkedRecordFields(Model, actor, status, period) {
+  const assignment = actor.role === "operator"
+    ? [{ $match: { "pickup.operator": actor._id } }] : [];
+  return Model === Payment
+    ? paymentFields(status, period, assignment)
+    : recyclingFields(status, assignment);
 }
 function browse(path, Model, access, search, filters = {}, sorts = []) {
   const query = z.strictObject({
@@ -133,9 +143,7 @@ function browse(path, Model, access, search, filters = {}, sorts = []) {
     if (Model === Payment || Model === Recycling) {
       const { paymentStatus } = where;
       delete where.paymentStatus;
-      const derived = Model === Payment
-        ? paymentFields(paymentStatus, period)
-        : recyclingFields(processingStatus);
+      const derived = linkedRecordFields(Model, req.actor, paymentStatus ?? processingStatus, period);
       const [result] = await Model.aggregate([
         { $match: where },
         ...derived,
@@ -171,15 +179,39 @@ function browse(path, Model, access, search, filters = {}, sorts = []) {
         for (const row of data) row.customerName = byId.get(String(row.customer));
       }
     }
-    res.json({ data, total, page, limit });
+    res.json({ data: Model === Request ? data.map(requestView) : data, total, page, limit });
   });
   api.get("/" + path + "/:id", async (req, res) => {
+    if (Model === Payment || Model === Recycling) {
+      const [record] = await Model.aggregate([
+        { $match: { _id: oid(id.parse(req.params.id)), ...access(req.actor) } },
+        ...linkedRecordFields(Model, req.actor),
+      ]);
+      check(record, 404, "Not found");
+      return res.json(record);
+    }
     const item = await Model.findOne(
       { _id: id.parse(req.params.id), ...access(req.actor) },
       Model === Customer ? "name email active createdAt" : undefined,
     );
     check(item, 404, "Not found");
-    if (Model === Request) await resolvePaymentStatus(item);
+    if (Model === Request) {
+      await resolvePaymentStatus(item);
+      const view = requestView(item);
+      if (item.operator) view.operatorName = (await Operator.findOne({ user: item.operator }, "name"))?.name;
+      if (!view.areaName && item.area) view.areaName = (await Area.findById(item.area, "name"))?.name;
+      return res.json(view);
+    }
+    if (Model === Operator && req.actor.role === "admin") {
+      const [stats] = await Request.aggregate([
+        { $match: { operator: item.user } },
+        { $group: { _id: null, assigned: { $sum: 1 },
+          completed: { $sum: { $cond: [{ $eq: ["$status", "COMPLETED"] }, 1, 0] } },
+          grams: { $sum: { $sum: "$items.actualGrams" } } } },
+      ]);
+      const coverage = await Area.find({ _id: { $in: item.areas } }, "name");
+      return res.json({ ...item.toObject(), coverage, stats: stats ?? { assigned: 0, completed: 0, grams: 0 } });
+    }
     res.json(item);
   });
 }
@@ -265,14 +297,52 @@ function manage(path, Model, schema) {
     }
     check(Object.keys(changes).length);
     if (changes.areas) await validateAreas(changes.areas);
-    const item = await Model.findByIdAndUpdate(
-      key,
-      { $set: changes },
-      { returnDocument: "after", runValidators: true },
-    );
-    check(item, 404, "Not found");
+    const item = await mongoose.connection.transaction(async session => {
+      const row = await Model.findById(key).session(session);
+      check(row, 404, "Not found");
+      if (req.method === "DELETE" && Model !== Center && !await referenced(Model, row, session)) {
+        if (Model === Operator) await removeAccount(row.user, session);
+        await row.deleteOne({ session });
+        return { deleted: true };
+      }
+      if (Model === Operator) {
+        if (changes.areas) await reserveAreas(changes.areas, session);
+        const { areas, ...account } = changes;
+        const changedEmail = account.email && account.email !== row.email;
+        if (changedEmail) account.emailVerified = false;
+        const result = await users.updateOne({ _id: row.user, role: "operator" },
+          { $set: { ...account, updatedAt: new Date() } }, { session });
+        check(result.matchedCount, 409, "Operator account unavailable");
+        if (changedEmail || changes.active === false)
+          await mongoose.connection.db.collection("session").deleteMany({ userId: row.user }, { session });
+      }
+      row.set(changes);
+      return row.save({ session });
+    });
     res.json(item);
   }
+}
+async function referenced(Model, row, session) {
+  const exists = (model, filter) => model.exists(filter).session(session);
+  if (Model === Category)
+    return await exists(Request, { "items.category": row._id }) || exists(Recycling, { category: row._id });
+  if (Model === Area)
+    return await exists(Request, { area: row._id }) || exists(Operator, { areas: row._id });
+  const operator = row.user;
+  return await exists(Request, { $or: [{ operator }, { "history.actor": operator }, { "history.operator": operator }] }) ||
+    await exists(Notification, { recipient: operator }) ||
+    await exists(Recycling, { operator }) || exists(Payment, { operator });
+}
+async function removeAccount(userId, session) {
+  const result = await users.deleteOne({ _id: userId, role: "operator" }, { session });
+  check(result.deletedCount, 409, "Operator account unavailable");
+  for (const name of ["session", "account"])
+    await mongoose.connection.db.collection(name).deleteMany({ userId }, { session });
+}
+async function reserveAreas(ids, session) {
+  const result = await Area.updateMany({ _id: { $in: ids }, active: true },
+    { $inc: { __v: 1 } }, { session, timestamps: false });
+  check(result.matchedCount === ids.length, 400, "Invalid service areas");
 }
 const areas = z
   .array(id)
@@ -287,26 +357,32 @@ async function validateAreas(ids) {
     "Invalid service areas",
   );
 }
-const operatorSchema = z.strictObject({ areas, active: z.boolean() });
+const contact = { name, email: z.email().toLowerCase(), phone: z.string().regex(/^\+?[0-9]{7,15}$/).optional() };
+const operatorSchema = z.strictObject({ ...contact, areas, active: z.boolean() });
 api.post("/operators", admin, async (req, res) => {
   const { areas: ids, ...credentials } = z
     .strictObject({
-      name,
-      email: z.email().toLowerCase(),
+      ...contact,
       password: z.string().min(12).max(128),
       areas,
     })
     .parse(req.body);
   await validateAreas(ids);
   const user = await provision("operator", credentials);
-  res.status(201).json(
-    await Operator.create({
-      user,
-      areas: ids,
-      name: credentials.name,
-      email: credentials.email,
-    }),
-  );
+  let profile;
+  try {
+    profile = await mongoose.connection.transaction(async session => {
+      await reserveAreas(ids, session);
+      const { name, email, phone } = credentials;
+      return new Operator({ user, areas: ids, name, email, phone }).save({ session });
+    });
+  } catch (error) {
+    await mongoose.connection.transaction(async session => {
+      if (!await Operator.exists({ user }).session(session)) await removeAccount(user, session);
+    });
+    throw error;
+  }
+  res.status(201).json(profile);
 });
 manage("operators", Operator, operatorSchema.partial());
 browse(
@@ -347,7 +423,7 @@ browse(
   scope,
   ["categoryName"],
   { request: objectId, category: objectId, center: objectId,
-    processingStatus: z.enum(["PARTIAL", "PROCESSED", "UNKNOWN"]) },
+    processingStatus: z.enum(["PENDING", "PROCESSED"]) },
   ["grams", "discardedGrams", "actualGrams", "processedGrams"],
 );
 browse(

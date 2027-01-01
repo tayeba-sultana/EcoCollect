@@ -1,7 +1,8 @@
 import mongoose from "mongoose";
 import { z } from "zod";
 import { Router } from "express";
-import { resolvePaymentStatus } from "./payment-status.mjs";
+import { requestView } from "./services.mjs";
+import { resolvePaymentStatus, verifiedPayment } from "./payment-status.mjs";
 import { allow, scope, users } from "./auth.mjs";
 import {
   Request,
@@ -17,7 +18,7 @@ import {
   check,
   id,
   address,
-  grams,
+  processed,
   lines,
   transitions,
   fee,
@@ -28,13 +29,15 @@ const transaction = (fn) => async (req, res) => {
   const result = await mongoose.connection.transaction((session) =>
     fn(req, session),
   );
-  res.status(req.method === "POST" ? 201 : 200).json(result);
+  res.status(req.method === "POST" ? 201 : 200).json(result instanceof Request ? requestView(result) : result);
 };
 export async function record(request, actor, session) {
   request.history.push({
     status: request.status,
     actor: actor._id,
-    at: new Date(),
+    operator: request.operator,
+    at: request.status === "COLLECTED" && request.isModified("status")
+      ? request.collectedAt : new Date(),
   });
   await request.save({ session });
   const recipients = [request.customer, request.operator].filter(Boolean);
@@ -57,18 +60,32 @@ workflow.post(
   allow("customer"),
   transaction(async ({ actor, body }, session) => {
     const input = z
-      .strictObject({ area: id, address, items: lines("estimatedGrams") })
+      .strictObject({
+        area: id, address, items: lines("estimatedGrams"),
+        preferredDate: z.iso.date().refine(day => day >=
+          new Date(Date.now() + 21600000).toISOString().slice(0, 10), "Choose today or later"),
+        timeSlot: z.enum(["Morning", "Afternoon", "Evening"]),
+        instructions: z.string().trim().max(500).optional(),
+        reviewedPrices: z.array(z.number().int().positive()).max(30).optional(),
+      })
       .parse(body);
-    const area = await Area.findOne({ _id: input.area, active: true }, "name").session(session);
+    const { reviewedPrices, ...pickup } = input;
+    // Serialize new references with concurrent catalog deletion.
+    const area = await Area.findOneAndUpdate({ _id: input.area, active: true },
+      { $inc: { __v: 1 } }, { session, timestamps: false });
     check(area, 400, "Invalid service area");
-    const categories = await Category.find({
+    const selection = {
       _id: { $in: input.items.map((x) => x.category) },
       active: true,
-    }).session(session);
+    };
+    await Category.updateMany(selection, { $inc: { __v: 1 } }, { session, timestamps: false });
+    const categories = await Category.find(selection).session(session);
     const items = [];
     for (const { uploadId, ...x } of input.items) {
       const cat = categories.find((c) => c.id === x.category);
       check(cat, 400, "Invalid waste category");
+      check(!reviewedPrices || reviewedPrices[items.length] === cat.pricePerKg,
+        409, "Prices changed. Refresh and review your pickup again.");
       const item = { ...x, name: cat.name, pricePerKg: cat.pricePerKg };
       if (uploadId) {
         const upload = await WasteUpload.findOneAndDelete({
@@ -82,7 +99,7 @@ workflow.post(
     }
     return record(
       new Request({
-        ...input,
+        ...pickup,
         areaName: area.name,
         customer: actor._id,
         items,
@@ -101,11 +118,16 @@ async function owned(req, session) {
   check(request, 404, "Request not found");
   await resolvePaymentStatus(request, session);
   if (request.status === "PAID")
-    check(request.paymentStatus === "PAID", 409, "Verified payment required");
+    check(request.paymentStatus === "PAID" && await verifiedPayment(request, session),
+      409, "Verified payment required");
   return request;
 }
 const extra = {
   APPROVED: { operator: id },
+  COLLECTED: {
+    collectedAt: z.iso.datetime({ offset: true }).transform(x => new Date(x)).optional(),
+    collectionNotes: z.string().trim().max(500).optional(),
+  },
   SCHEDULED: {
     scheduledAt: z.iso
       .datetime({ offset: true })
@@ -137,6 +159,12 @@ workflow.patch(
       await assign(request, data.operator, session);
     }
     if (data.reason) request.reason = data.reason;
+    if (status === "COLLECTED") {
+      const at = data.collectedAt ?? new Date();
+      check(at >= request.history.at(-1).at && at <= new Date(), 400, "Check collection date");
+      request.collectedAt = at;
+      request.collectionNotes = data.collectionNotes;
+    }
     if (data.scheduledAt) request.scheduledAt = data.scheduledAt;
     if (status === "AWAITING_PAYMENT") {
       reconcile(request.items, data.items);
@@ -144,9 +172,7 @@ workflow.patch(
     }
     if (status === "COMPLETED")
       check(
-        request.items.every(
-          (x) => x.recycledGrams + (x.discardedGrams ?? 0) === x.actualGrams,
-        ),
+        request.items.length && request.items.every(processed),
         409,
         "Account for all collected weights first",
       );
@@ -156,9 +182,9 @@ workflow.patch(
 );
 async function assign(request, user, session) {
   check(
-    await Operator.exists({ user, active: true, areas: request.area }).session(
-      session,
-    ),
+    await Operator.findOneAndUpdate({ user, active: true, areas: request.area },
+      { $inc: { __v: 1 } }, { session, timestamps: false }) &&
+      await users.findOne({ _id: new mongoose.Types.ObjectId(user), active: true, role: "operator" }, { session }),
     400,
     "Operator unavailable in area",
   );
@@ -221,12 +247,13 @@ workflow.post(
     line.recycledGrams += input.grams;
     line.discardedGrams = (line.discardedGrams ?? 0) + input.discardedGrams;
     await request.save({ session });
-    return new Recycling({
+    const entry = await new Recycling({
       categoryName: line.name,
       ...input,
       customer: request.customer,
       operator: request.operator,
       request: request._id,
     }).save({ session });
+    return { ...entry.toObject(), processingStatus: processed(line) ? "PROCESSED" : "PENDING" };
   }),
 );

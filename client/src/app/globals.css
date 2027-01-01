@@ -46,7 +46,7 @@ header {
 }
 .nav {
   display: flex;
-  gap: 28px;
+  gap: clamp(10px, 1.5vw, 28px);
   font-weight: 650;
   font-size: 14px;
 }
@@ -266,6 +266,8 @@ th {
   }
   .expanded {
     display: grid;
+    max-height: calc(100dvh - 76px);
+    overflow-y: auto;
     position: absolute;
     top: 100%;
     left: 0;

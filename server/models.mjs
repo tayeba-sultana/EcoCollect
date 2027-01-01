@@ -51,6 +51,11 @@ export const Request = model(
     operator: O,
     area: O,
     areaName: String,
+    preferredDate: String,
+    timeSlot: String,
+    instructions: String,
+    collectionNotes: String,
+    collectedAt: Date,
     address: String,
     status: {
       type: String,
@@ -85,7 +90,7 @@ export const Request = model(
     proof: String,
     scheduledAt: Date,
     reason: String,
-    history: [{ _id: false, status: String, actor: O, at: Date }],
+    history: [{ _id: false, status: String, actor: O, operator: O, at: Date }],
   },
   [
     { customer: 1, createdAt: -1 },
@@ -101,6 +106,7 @@ export const Payment = model(
     operator: O,
     amount: Number,
     paidAt: Date,
+    method: String,
     confirmedBy: O,
     reference: { type: String, unique: true },
   },

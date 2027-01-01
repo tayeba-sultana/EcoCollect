@@ -5,7 +5,8 @@ import multer from "multer";
 import sharp from "sharp";
 import { z } from "zod";
 import mongoose from "mongoose";
-import { allow, users } from "./auth.mjs";
+import { allow, scope, users } from "./auth.mjs";
+import { processed } from "./domain.mjs";
 import {
   Category,
   Request,
@@ -93,7 +94,7 @@ function singleImage(fields) {
 }
 const imageOnly = singleImage(0);
 export const categoryForm = singleImage(1);
-export async function hostImage(file) {
+export async function hostImage(file, privatePhoto = false) {
   const {
     CLOUDINARY_CLOUD_NAME: cloud_name,
     CLOUDINARY_API_KEY: api_key,
@@ -122,7 +123,8 @@ export async function hostImage(file) {
   const result = await new Promise((resolve, reject) =>
     cloud.uploader
       .upload_stream(
-        { cloud_name, api_key, api_secret, folder: "ecocollect" },
+        { cloud_name, api_key, api_secret, folder: "ecocollect",
+          ...(privatePhoto && { type: "authenticated" }) },
         (err, data) => (err ? reject(err) : resolve(data)),
       )
       .end(buffer),
@@ -132,9 +134,39 @@ export async function hostImage(file) {
     502,
     "Cloudinary upload failed",
   );
-  return result.secure_url;
+  if (!privatePhoto) return result.secure_url;
+  check(result.public_id && result.type === "authenticated", 502, "Private upload failed");
+  return "authenticated:" + result.public_id;
+}
+export function requestView(doc) {
+  const r = doc.toObject ? doc.toObject() : doc;
+  const path = "/requests/" + r._id + "/photos/";
+  if (r.proof) r.proof = path + "proof?v=" + r.__v;
+  for (const line of r.items) {
+    if (line.image) line.image = path + line.category;
+    line.processingStatus = processed(line) ? "PROCESSED" : "PENDING";
+  }
+  return r;
 }
 export const uploads = Router();
+uploads.get("/requests/:id/photos/:key", allow("admin", "operator", "customer"), async (req, res) => {
+  const r = await Request.findOne({ _id: id.parse(req.params.id), ...scope(req.actor) }).lean();
+  const key = req.params.key;
+  const photo = key === "proof" ? r?.proof : r?.items.find(x => String(x.category) === key)?.image;
+  check(photo, 404, "Photo unavailable");
+  const cloud_name = process.env.CLOUDINARY_CLOUD_NAME;
+  const secure = photo.startsWith("authenticated:");
+  const url = secure ? cloud.url(photo.slice(14), {
+    cloud_name, api_key: process.env.CLOUDINARY_API_KEY, api_secret: process.env.CLOUDINARY_API_SECRET,
+    type: "authenticated", secure: true, sign_url: true, format: "jpg",
+  }) : photo;
+  // Legacy assets stay untouched. Never follow redirects or return their URLs.
+  check(url.startsWith("https://res.cloudinary.com/" + cloud_name + "/image/" +
+    (secure ? "authenticated/" : "upload/")), 404, "Photo unavailable");
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) }).catch(() => null);
+  check(response?.ok && response.headers.get("content-type") === "image/jpeg", 502, "Photo unavailable");
+  res.type("image/jpeg").send(Buffer.from(await response.arrayBuffer()));
+});
 uploads.post(
   "/profile/image",
   allow("operator", "customer"),
@@ -175,7 +207,7 @@ uploads.post(
     const upload = await WasteUpload.create({
       category,
       customer: req.actor._id,
-      image: await hostImage(req.file),
+      image: await hostImage(req.file, true),
       expiresAt: new Date(Date.now() + 3600000),
     });
     res.status(201).json({ uploadId: upload.id });
@@ -192,9 +224,9 @@ uploads.post(
       status: { $in: ["SCHEDULED", "COLLECTED"] },
     });
     check(r, 404, "No assigned collection available");
-    r.proof = await hostImage(req.file);
+    r.proof = await hostImage(req.file, true);
     await resolvePaymentStatus(r);
     await r.save();
-    res.json({ proof: r.proof });
+    res.json({ proof: requestView(r).proof });
   },
 );

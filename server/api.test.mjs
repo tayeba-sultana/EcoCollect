@@ -75,10 +75,10 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     return data;
   }
   const cookies = new Map();
-  async function login(email) {
+  async function login(email, secret = password) {
     const cookie = await call("/api/auth/sign-in/email", null, {
       email,
-      password,
+      password: secret,
     });
     if (email === "customer@example.com")
       await call(
@@ -134,10 +134,19 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   };
   await call("/api/operators", customer, staff, 403);
   const profile = await call("/api/operators", admin, staff, 201);
-  const operator = await login(staff.email);
+  async function activate(email) {
+    const temporary = await login(email);
+    await call("/api/dashboard", temporary, undefined, 403);
+    const newPassword = randomBytes(20).toString("hex");
+    await call("/api/auth/change-password", null, {
+      currentPassword: password, newPassword, revokeOtherSessions: true,
+    }, 200, "POST", cookies.get(temporary));
+    return login(email, newPassword);
+  }
+  const operator = await activate(staff.email);
   const spare = { ...staff, email: "unassigned@example.com" };
   const secondProfile = await call("/api/operators", admin, spare, 201);
-  const unassigned = await login(spare.email);
+  const unassigned = await activate(spare.email);
   const stats = (token) => call("/api/dashboard", token);
   await t.test("empty dashboard returns zero totals and empty reports", async () => {
     const empty = await stats(admin);
@@ -149,11 +158,12 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   });
   const uploaded = [];
   let hostFailure = false;
-  t.mock.method(cloud.uploader, "upload_stream", (_, done) => ({
+  t.mock.method(cloud.uploader, "upload_stream", (options, done) => ({
     end(buffer) {
       if (hostFailure) return done(new Error("Mock service unavailable"));
       uploaded.push(buffer);
-      done(null, { secure_url: "https://res.cloudinary.com/mock/image/upload/" + uploaded.length + ".jpg" });
+      done(null, { type: options.type, public_id: "ecocollect/" + uploaded.length,
+        secure_url: "https://res.cloudinary.com/mock/image/upload/" + uploaded.length + ".jpg" });
     },
   }));
   const pixel = sharp({ create: { width: 5, height: 4, channels: 3, background: "green" } });
@@ -214,15 +224,21 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   const waste = categories + "/" + cats[0]._id + "/waste-image";
   await call(waste, operator, photo(), 403);
   const { uploadId } = await call(waste, customer, photo(), 201);
+  const preference = { preferredDate: new Date(Date.now()+86400000).toISOString().slice(0,10),
+    timeSlot: "Morning", instructions: "Use gate two" };
   const submit = (actor, lines, expected = 400) =>
-    call("/api/requests", actor, { area, items: lines, address: "House 1" }, expected);
+    call("/api/requests", actor, { ...preference, area, items: lines, address: "House 1" }, expected);
   await submit(other, [{ ...items[0], uploadId }]);
   await submit(customer, [{ ...items[1], uploadId }]);
   await submit(customer, [{ ...items[0], image: metal.image }]);
   const withPhoto = { ...items[0], uploadId, description: "Sorted separately" };
   const create = () =>
-    call("/api/requests", customer, { area, items, address: "House 1" }, 201);
+    call("/api/requests", customer, { ...preference, area, items, address: "House 1" }, 201);
   const request = await submit(customer, [withPhoto, items[1]], 201);
+  assert.equal(request.instructions, preference.instructions);
+  assert.equal(request.timeSlot, preference.timeSlot);
+  assert.equal(request.preferredDate, preference.preferredDate);
+  await call("/api/requests", customer, { ...preference, area, items, address: "House 1", reviewedPrices: [1,2] }, 409);
   await submit(customer, [withPhoto]);
   assert.ok(request.items[0].image);
   assert.equal(request.items[0].description, withPhoto.description);
@@ -262,7 +278,33 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   assert.equal(afterProof.proof, replacement.proof);
   assert.equal(afterProof.items[0].image, request.items[0].image);
   for (const buffer of uploaded) assert.equal((await sharp(buffer).metadata()).format, "jpeg");
-  await change(operator, "COLLECTED");
+  await t.test("private photo delivery checks ownership and hides Cloudinary locations", async () => {
+    const original = globalThis.fetch;
+    const mock = t.mock.method(globalThis, "fetch", (url, options) => {
+      if (String(url).startsWith(base)) return original(url, options);
+      assert.match(url, /^https:\/\/res\.cloudinary\.com\/mock\/image\/authenticated\/s--/);
+      return Promise.resolve(new Response(uploaded[0], { headers: { "content-type": "image/jpeg" } }));
+    });
+    try {
+      for (const photo of [afterProof.proof, request.items[0].image]) {
+        assert.ok(photo.startsWith("/requests/"));
+        await call("/api" + photo, other, undefined, 404);
+        await call("/api" + photo, unassigned, undefined, 404);
+        await call("/api" + photo, null, undefined, 401);
+        const response = await fetch(base + "/api" + photo, { headers: { authorization: "Bearer " + customer } });
+        assert.equal(response.status, 200);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), uploaded[0]);
+      }
+    } finally { mock.mock.restore(); }
+  });
+  await change(operator, "COLLECTED", { collectedAt: "2099-01-01T00:00:00Z" }, 400);
+  const collected = await change(operator, "COLLECTED", { collectionNotes: "All bags collected" });
+  assert.equal(collected.collectionNotes, "All bags collected");
+  assert.ok(collected.collectedAt);
+  await change(customer, "CANCELLED", { reason: "Too late" }, 409);
+  await change(admin, "CANCELLED", { reason: "Too late" }, 409);
+  await change(operator, "AWAITING_PAYMENT", { items: items.map(({category}) => ({category, actualGrams: 500, pricePerKg: 1})) }, 400);
+  await change(operator, "AWAITING_PAYMENT", { items: items.map(({category}) => ({category, actualGrams: 500})), finalFee: 1 }, 400);
   const billed = await change(operator, "AWAITING_PAYMENT", {
     items: items.map(({ category }) => ({ category, actualGrams: 500 })),
   });
@@ -374,8 +416,26 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   assert.equal(await Payment.countDocuments(), 1);
   await change(operator, "COMPLETED", {}, 409);
   const recycle = { category: cats[0]._id, center, grams: 300 };
-  await call(path + "/recycling", operator, recycle, 201);
-  assert.equal((await call("/api/recycling?processingStatus=PARTIAL", operator)).total, 1);
+  const firstRecord = await call(path + "/recycling", operator, recycle, 201);
+  assert.equal(firstRecord.processingStatus, "PENDING");
+  const firstPath = "/api/recycling/" + firstRecord._id;
+  assert.equal((await call(firstPath, operator)).processingStatus, "PENDING");
+  await call(firstPath, other, undefined, 404);
+  await t.test("reassignment revokes old operator access to photos, processing and payment", async () => {
+    const assignment = path + "/assignment";
+    await call(assignment, operator, { operator: secondProfile.user }, 403, "PATCH");
+    await call(assignment, admin, { operator: secondProfile.user }, 200, "PATCH");
+    await call(path, operator, undefined, 404);
+    await call("/api" + afterProof.proof, operator, undefined, 404);
+    await call(firstPath, operator, undefined, 404);
+    assert.equal((await call("/api/payments", operator)).total, 0);
+    assert.equal((await call("/api/recycling", operator)).total, 0);
+    await call(path + "/recycling", operator, recycle, 404);
+    await call(assignment, admin, { operator: profile.user }, 200, "PATCH");
+  });
+  assert.equal((await call("/api/recycling?processingStatus=PENDING", operator)).total, 1);
+  await call("/api/recycling?processingStatus=PARTIAL", operator, undefined, 400);
+  await change(operator, "COMPLETED", {}, 409);
   await call(path + "/recycling", operator, recycle, 400);
   await call(
     path + "/recycling",
@@ -389,6 +449,9 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     { ...recycle, category: cats[1]._id, grams: 500 },
     201,
   );
+  assert.deepEqual((await read()).items.map(x => x.processingStatus), ["PROCESSED", "PROCESSED"]);
+  assert.equal((await call(firstPath, customer)).processingStatus, "PROCESSED");
+  assert.equal((await call("/api/payments", customer)).data[0].method, "Stripe card");
   const unset = () => Request.collection.updateOne(
     { _id: new mongoose.Types.ObjectId(request._id) }, { $unset: { paymentStatus: "" } },
   );
@@ -588,7 +651,42 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     200,
     "PATCH",
   );
-  await call("/api/dashboard", operator, undefined, 403);
+  await call("/api/dashboard", operator, undefined, 401);
+  await t.test("notification isolation, invalid signature and missing settlement", async () => {
+    const notice = (await browse("notifications", customer)).data[0];
+    await call("/api/notifications/" + notice._id + "/read", other, {}, 404, "PATCH");
+    const parts = customer.split(".");
+    parts[2] = (parts[2][0] === "A" ? "B" : "A") + parts[2].slice(1);
+    await call("/api/dashboard", parts.join("."), undefined, 401);
+    const forged = await Request.create({ ...measured(500), status: "PAID", paymentStatus: "PAID" });
+    const route = "/api/requests/" + forged.id;
+    await call(route + "/recycling", unassigned, { category: cats[1]._id, center, grams: 500 }, 409);
+    await call(route + "/status", unassigned, { status: "COMPLETED" }, 409, "PATCH");
+  });
+  await t.test("operator details, account sync, deactivation and unused account removal", async () => {
+    const route = "/api/operators/" + profile._id;
+    const details = await call(route, admin);
+    assert.equal(details.stats.completed, 1);
+    assert.equal(details.stats.grams, 1000);
+    await call(route, customer, undefined, 403, "DELETE");
+    await call(route, admin, { role: "admin" }, 400, "PATCH");
+    const edit = { name: "New Driver", phone: "01234567891", email: "changed@example.com", active: true };
+    await call(route, admin, edit, 200, "PATCH");
+    const account = await users.findOne({ email: edit.email });
+    assert.equal(account.name, edit.name);
+    assert.equal(account.phone, edit.phone);
+    assert.equal(account.active, true);
+    assert.equal((await call(route, admin, undefined, 200, "DELETE")).active, false);
+    assert.equal((await users.findOne({ email: edit.email })).active, false);
+    const unused = await call("/api/operators", admin, { ...staff, email: "unused@example.com" }, 201);
+    await call("/api/operators/" + unused._id, admin, { active: false }, 200, "PATCH");
+    await call("/api/auth/sign-in/email", null, { email: unused.email, password }, 403);
+    assert.ok((await call("/api/operators/" + unused._id, admin, undefined, 200, "DELETE")).deleted);
+    assert.equal(await users.findOne({ email: unused.email }), null);
+    assert.equal(await mongoose.connection.db.collection("account").countDocuments({
+      userId: new mongoose.Types.ObjectId(unused.user),
+    }), 0);
+  });
   for (const [token, status] of [
     [customer, "CANCELLED"],
     [admin, "REJECTED"],
@@ -601,4 +699,17 @@ test("authenticated collection lifecycle and authorization", async (t) => {
       "PATCH",
     );
   }
+  await t.test("unused categories and areas delete while historical data stays readable", async () => {
+    const unused = await call("/api/areas", admin, { name: "Unused district" }, 201);
+    for (const route of [metalPath, "/api/areas/" + unused._id]) {
+      await call(route, customer, undefined, 403, "DELETE");
+      assert.ok((await call(route, admin, undefined, 200, "DELETE")).deleted);
+      await call(route, admin, undefined, 404);
+    }
+    for (const route of [categories + "/" + cats[0]._id, "/api/areas/" + area]) {
+      assert.equal((await call(route, admin, undefined, 200, "DELETE")).active, false);
+      assert.equal((await call(route, admin)).active, false);
+    }
+    assert.equal((await read()).items[0].name, "Glass");
+  });
 });

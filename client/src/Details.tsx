@@ -19,6 +19,40 @@ import {
   title,
   date,
 } from "./core";
+function PrivatePhoto({ path, label }: { path: string; label: string }) {
+  const [url, setUrl] = useState("");
+  const { busy, run } = useAction();
+  useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url],
+  );
+  if (url)
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer">
+        <Image
+          unoptimized
+          src={url}
+          width={120}
+          height={90}
+          alt={label}
+          className="mt-2 rounded-lg"
+        />
+      </a>
+    );
+  return (
+    <button
+      className="accent font-bold block"
+      disabled={busy}
+      onClick={() =>
+        run(async () => setUrl(URL.createObjectURL(await api<Blob>(path))), "")
+      }
+    >
+      {busy ? "Loading…" : label}
+    </button>
+  );
+}
 export function Details() {
   const { id } = useParams<{ id: string }>(),
     path = "/requests/" + id;
@@ -95,22 +129,33 @@ export function Details() {
             </>
           )}
         </p>
-        {admin && r.operator && (
+        {r.areaName && <p>Service area · {r.areaName}</p>}
+        {r.preferredDate && (
+          <p>
+            Preferred pickup · {r.preferredDate} · {r.timeSlot} (Dhaka)
+          </p>
+        )}
+        {r.instructions && (
+          <p className="break-words">Instructions · {r.instructions}</p>
+        )}
+        {r.collectedAt && <p>Collected · {date(r.collectedAt)}</p>}
+        {r.collectionNotes && (
+          <p className="break-words">Collection notes · {r.collectionNotes}</p>
+        )}
+        {r.operator && (
           <p>
             Assigned operator ·{" "}
-            {staff.data?.data.find((s) => s.user === r.operator)?.name ||
+            {r.operatorName ||
+              staff.data?.data.find((s) => s.user === r.operator)?.name ||
               r.operator}
           </p>
         )}
         {r.proof && (
-          <a
-            className="accent font-bold"
-            target="_blank"
-            rel="noreferrer"
-            href={r.proof}
-          >
-            View collection photo ↗
-          </a>
+          <PrivatePhoto
+            key={r.proof}
+            path={r.proof}
+            label="View collection photo"
+          />
         )}
         <div className="overflow-x-auto my-4">
           <table>
@@ -122,6 +167,7 @@ export function Details() {
                 <th>Collected</th>
                 <th>Recycled</th>
                 <th>Discarded</th>
+                <th>Processing</th>
               </tr>
             </thead>
             <tbody>
@@ -129,17 +175,25 @@ export function Details() {
                 <tr key={x.category}>
                   <td>
                     {x.name}
-                    {x.description && <div className="max-w-56 whitespace-normal break-words text-sm">{x.description}</div>}
-                    {x.image && <a href={x.image} target="_blank" rel="noopener noreferrer">
-                      <Image unoptimized src={x.image} width={96} height={72}
-                        className="mt-2 rounded-lg" alt={"View " + x.name + " photo"} />
-                    </a>}
+                    {x.description && (
+                      <div className="max-w-56 whitespace-normal break-words text-sm">
+                        {x.description}
+                      </div>
+                    )}
+                    {x.image && (
+                      <PrivatePhoto
+                        key={x.image}
+                        path={x.image}
+                        label={"View " + x.name + " photo"}
+                      />
+                    )}
                   </td>
                   <td>{money(x.pricePerKg)}</td>
                   <td>{x.estimatedGrams} g</td>
                   <td>{x.actualGrams ? x.actualGrams + " g" : "—"}</td>
                   <td>{x.recycledGrams} g</td>
                   <td>{x.discardedGrams ?? 0} g</td>
+                  <td>{x.processingStatus}</td>
                 </tr>
               ))}
             </tbody>
@@ -150,32 +204,38 @@ export function Details() {
         {checkout && <p>{checkout}</p>}
       </section>
       <fieldset className="stack" disabled={busy}>
-        {customer && status === "AWAITING_PAYMENT" && r.paymentStatus !== "PAID" && (
-          <div className="panel">
-            <p>Stripe test checkout only. Use sandbox payment details.</p>
-            <button
-              className="action"
-              onClick={() =>
-                run(async () => {
-                  const result = await api<{ url?: string; paid?: boolean }>(
-                    path + "/checkout",
-                    {},
-                  );
-                  if (result.url) location.assign(result.url);
-                  else {
-                    await mutate();
-                    setCheckout(
-                      result.paid ? "Verified" : "Pending verification",
+        {customer &&
+          status === "AWAITING_PAYMENT" &&
+          r.paymentStatus !== "PAID" && (
+            <div className="panel">
+              <p>Stripe test checkout only. Use sandbox payment details.</p>
+              <button
+                className="action"
+                onClick={() =>
+                  run(async () => {
+                    const result = await api<{ url?: string; paid?: boolean }>(
+                      path + "/checkout",
+                      {},
                     );
-                  }
-                }, "")
-              }
-            >
-              {r.paymentStatus === "FAILED" ? "Retry payment" :
-                r.paymentStatus === "PENDING" ? "Resume checkout" : "Pay now"} · {money(r.finalFee)}
-            </button>
-          </div>
-        )}
+                    if (result.url) location.assign(result.url);
+                    else {
+                      await mutate();
+                      setCheckout(
+                        result.paid ? "Verified" : "Pending verification",
+                      );
+                    }
+                  }, "")
+                }
+              >
+                {r.paymentStatus === "FAILED"
+                  ? "Retry payment"
+                  : r.paymentStatus === "PENDING"
+                    ? "Resume checkout"
+                    : "Pay now"}{" "}
+                · {money(r.finalFee)}
+              </button>
+            </div>
+          )}
         {assign && (
           <form
             className="panel stack"
@@ -223,7 +283,11 @@ export function Details() {
             onSubmit={(e) => {
               e.preventDefault();
               const action =
-                admin && status === "REQUESTED" ? "REJECTED" : "CANCELLED";
+                (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
+                  "value",
+                ) === "REJECTED"
+                  ? "REJECTED"
+                  : "CANCELLED";
               if (
                 confirm(
                   action === "REJECTED"
@@ -241,11 +305,12 @@ export function Details() {
               Reason
               <input required name="reason" minLength={3} maxLength={300} />
             </label>
-            <button className="secondary">
-              {admin && status === "REQUESTED"
-                ? "Reject request"
-                : "Cancel pickup"}
-            </button>
+            {admin && status === "REQUESTED" && (
+              <button className="secondary" value="REJECTED">
+                Reject request
+              </button>
+            )}
+            <button className="secondary">Cancel pickup</button>
           </form>
         )}
         {operator && status === "APPROVED" && (
@@ -295,19 +360,37 @@ export function Details() {
                 required
               />
             </label>
-            <button className="secondary">{busy ? "Uploading…" : "Upload proof"}</button>
+            <button className="secondary">
+              {busy ? "Uploading…" : "Upload proof"}
+            </button>
           </form>
         )}
         {operator && status === "SCHEDULED" && (
-          <button
-            className="action"
-            onClick={() => {
+          <form
+            className="panel stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const form = new FormData(e.currentTarget);
+              const at = form.get("collectedAt");
               if (confirm("Confirm the material was collected?"))
-                update("COLLECTED");
+                update("COLLECTED", {
+                  collectedAt: at
+                    ? new Date(String(at)).toISOString()
+                    : undefined,
+                  collectionNotes: form.get("collectionNotes"),
+                });
             }}
           >
-            Mark collected
-          </button>
+            <label>
+              Local collection date and time (leave blank for now)
+              <input type="datetime-local" name="collectedAt" step="1" />
+            </label>
+            <label>
+              Collection notes
+              <textarea name="collectionNotes" maxLength={500} />
+            </label>
+            <button className="action">Mark collected</button>
+          </form>
         )}
         {operator && status === "COLLECTED" && (
           <form
@@ -342,7 +425,8 @@ export function Details() {
         )}
         {operator &&
           status === "PAID" &&
-          (r.items.every((x) => remaining(x) === 0) ? (
+          r.paymentStatus === "PAID" &&
+          (r.items.every((x) => x.processingStatus === "PROCESSED") ? (
             <button
               className="action"
               onClick={() => {

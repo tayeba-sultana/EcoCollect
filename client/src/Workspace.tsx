@@ -18,6 +18,9 @@ import {
   Notice,
   State,
   useSession,
+  api,
+  clear,
+  useAction,
   home,
   root,
   useData,
@@ -33,11 +36,55 @@ export function Workspace({
   children: React.ReactNode;
   role: string;
 }) {
-  const { data, isLoading, error } = useSession();
+  const { data, isLoading, error, mutate } = useSession();
+  const { busy, run } = useAction();
   if (isLoading || error) return <State error={error} />;
   if (!data) return <Notice code="401">Sign in to view your dashboard.</Notice>;
   if (role !== data.user.role)
     return <Notice code="403">Access denied for this account.</Notice>;
+  if (data.user.mustChangePassword)
+    return (
+      <form
+        className="panel stack max-w-md mx-auto my-10"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const values = Object.fromEntries(new FormData(e.currentTarget));
+          run(async () => {
+            await api("/auth/change-password", {
+              ...values,
+              revokeOtherSessions: true,
+            });
+            clear();
+            await mutate();
+          }, "Password updated");
+        }}
+      >
+        <h1>Replace temporary password</h1>
+        <label>
+          Temporary password
+          <input
+            required
+            type="password"
+            name="currentPassword"
+            autoComplete="current-password"
+          />
+        </label>
+        <label>
+          New password
+          <input
+            required
+            type="password"
+            name="newPassword"
+            minLength={12}
+            maxLength={128}
+            autoComplete="new-password"
+          />
+        </label>
+        <button className="action" disabled={busy}>
+          Change password
+        </button>
+      </form>
+    );
   return (
     <div className="soft">
       <div className="wrap workspace">

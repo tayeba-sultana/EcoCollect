@@ -16,9 +16,13 @@ export function Book() {
   const { data, error } = useData<Catalog>("/public"),
     router = useRouter(),
     { busy, run } = useAction();
+  const [today] = useState(() => new Date(Date.now() + 21600000).toISOString().slice(0, 10));
   const [weights, set] = useState<Record<string, string>>({}),
     [area, choose] = useState(""),
     [address, write] = useState(""),
+    [preferredDate, setDate] = useState(""),
+    [timeSlot, setSlot] = useState(""),
+    [instructions, setInstructions] = useState(""),
     [review, show] = useState(false);
   const [photos, setPhotos] = useState<Record<string, Photo | undefined>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -72,6 +76,10 @@ export function Book() {
             const r = await api<Pickup>("/requests", {
               area,
               address,
+              preferredDate,
+              timeSlot,
+              instructions,
+              reviewedPrices: selected.map((x) => x.pricePerKg),
               items,
             });
             router.replace("/dashboard/requests/" + r._id);
@@ -83,6 +91,10 @@ export function Book() {
             <strong>
               {data.areas.find((a) => a._id === area)?.name} · {address}
             </strong>
+            <p>
+              {preferredDate} · {timeSlot} (Dhaka)
+            </p>
+            {instructions && <p className="break-words">{instructions}</p>}
             {selected.map((x) => (
               <div key={x._id}>
                 {x.name} · {weights[x._id]} kg × {money(x.pricePerKg)}
@@ -125,6 +137,37 @@ export function Book() {
                 maxLength={300}
                 value={address}
                 onChange={(e) => write(e.target.value)}
+              />
+            </label>
+            <label>
+              Preferred date (Dhaka)
+              <input
+                type="date"
+                required
+                min={today}
+                value={preferredDate}
+                onChange={(e) => setDate(e.target.value)}
+              />
+            </label>
+            <label>
+              Preferred time slot
+              <select
+                required
+                value={timeSlot}
+                onChange={(e) => setSlot(e.target.value)}
+              >
+                <option value="">Choose a time slot</option>
+                <option>Morning</option>
+                <option>Afternoon</option>
+                <option>Evening</option>
+              </select>
+            </label>
+            <label>
+              Additional instructions (optional)
+              <textarea
+                maxLength={500}
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
               />
             </label>
             <h3>Estimated weights in kg</h3>

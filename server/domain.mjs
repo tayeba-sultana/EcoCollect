@@ -22,6 +22,8 @@ export const lines = (field) =>
     .min(1)
     .max(30)
     .refine(distinct, "Duplicate category");
+export const processed = (line) => line.actualGrams > 0 &&
+  (line.recycledGrams ?? 0) + (line.discardedGrams ?? 0) === line.actualGrams;
 export const transitions = {
   REQUESTED: { APPROVED: "admin", REJECTED: "admin", CANCELLED: "customer" },
   APPROVED: { SCHEDULED: "operator", CANCELLED: "customer" },

@@ -33,7 +33,8 @@ GET /api/auth/token with the session cookie returns a token. Send Authorization:
 
 All paths below start with /api. GET a collection or append /:id for one record. Lists accept page, limit (up to 100), q, sort and order (asc or desc). Example: GET /api/requests?status=SCHEDULED&sort=scheduledAt&order=asc&page=1&limit=20. Responses contain data, page, limit and total. Error responses contain error and optionally issues.
 
-- Admins POST, PATCH /:id and DELETE /:id on categories (name, pricePerKg), areas (name), centers (name, address) and operators (name, email, password, areas array of area IDs). Operator PATCH supports areas and active. DELETE deactivates for historical integrity. PATCH active to restore. Filter by active=true or false. Reassign open work before deactivating staff.
+- Admins manage categories, areas, centers and operators. DELETE removes unused categories, areas and operators. References in collection history or area coverage prevent deletion and the record is deactivated instead. Centers are always deactivated. PATCH active to restore. Reassign open work before deactivating staff.
+- Operator creation requires name, email, a temporary password and active area IDs. Phone is optional. Replace the temporary password using POST /api/auth/change-password before accessing the workspace. Admin edits synchronize name, email, phone and active status with the account. Email changes and deactivation invalidate sessions.
 - Admins list customers and PATCH /customers/:id with active. Operators see their own operator profile. Use its user field for assignments.
 - GET /requests supports status, area, customer and operator filters. Customers see their own requests, operators see assigned requests and admins see all.
 - GET /payments and /recycling accept request. Recycling also accepts category and center. These are historical records created by workflow actions. Only the recipient sees /notifications. PATCH /notifications/:id/read marks one read.
@@ -51,12 +52,17 @@ Customer POST /requests example (replace IDs):
 {
   "area": "<area ID>",
   "address": "House 1, Road 4",
+  "preferredDate": "2030-08-15",
+  "timeSlot": "Morning",
+  "instructions": "Use the side gate",
   "items": [
     {"category": "<paper ID>", "estimatedGrams": 1500},
     {"category": "<glass ID>", "estimatedGrams": 500}
   ]
 }
 ```
+
+Choose today or later in Dhaka and use Morning, Afternoon or Evening. Instructions are optional. The optional reviewedPrices array follows item order and detects a price change during review.
 
 PATCH /requests/:id/status with status and the additional fields below.
 
@@ -66,12 +72,16 @@ PATCH /requests/:id/status with status and the additional fields below.
 | REQUESTED | REJECTED | admin | reason |
 | REQUESTED, APPROVED or SCHEDULED | CANCELLED | owner or admin | reason |
 | APPROVED | SCHEDULED | assigned operator | scheduledAt (future ISO datetime with timezone) |
-| SCHEDULED | COLLECTED | assigned operator | none |
+| SCHEDULED | COLLECTED | assigned operator | optional collectedAt (ISO datetime with timezone, defaults to now) and collectionNotes |
 | COLLECTED | AWAITING_PAYMENT | assigned operator | items with category and actualGrams for every original line |
 | AWAITING_PAYMENT | PAID | Stripe verification only | Test Checkout session and payment intent |
 | PAID | COMPLETED | assigned operator | none |
 
 Admins can PATCH /requests/:id/assignment with operator during open assigned stages. Operators can POST a JPEG, PNG or WebP file (multipart field image, up to 3 MB) to /requests/:id/proof during SCHEDULED or COLLECTED. After payment, POST /requests/:id/recycling with center, category, grams and discardedGrams. The two gram amounts must sum to a positive quantity within the remaining measured weight. All material must be accounted for before completion.
+
+Each request line is PENDING until the sum of recycled and discarded grams equals its positive measured weight, then PROCESSED. Processing and completion require a matching verified Stripe settlement.
+
+Waste and proof photos use authenticated Cloudinary uploads. Fetch the returned relative photo paths under /api with the same bearer token as the request. The server checks current access before fetching the image. Previously issued public Cloudinary links can remain accessible outside the app. Migrating those assets requires separate review.
 
 GET /api/public exposes active categories, areas and aggregate impact only. POST /api/chat accepts messages with role (user or model) and text. Server-only variables are listed in .env.example. Registration supports phone in international digits with an optional leading plus.
 

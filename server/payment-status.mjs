@@ -12,9 +12,12 @@ function paymentMatch(r) {
   };
 }
 
+export async function verifiedPayment(r, session = null) {
+  return r.finalFee > 0 && await Payment.exists(paymentMatch(r)).session(session);
+}
 export async function resolvePaymentStatus(r, session = null) {
   if (r.paymentStatus) return;
-  const paid = r.finalFee > 0 && await Payment.exists(paymentMatch(r)).session(session);
+  const paid = await verifiedPayment(r, session);
   r.paymentStatus = paid ? "PAID" : r.checkoutId && r.status === "AWAITING_PAYMENT"
     ? "PENDING" : "UNPAID";
 }

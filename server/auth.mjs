@@ -67,9 +67,20 @@ export const auth = betterAuth({
   account: { accountLinking: { enabled: false } },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/update-user" && ["role", "active", "mustChangePassword"].some(key => key in (ctx.body ?? {})))
+        throw new APIError("BAD_REQUEST", { message: "Protected account field" });
+      if (ctx.path === "/change-password" && ctx.body?.newPassword === ctx.body?.currentPassword)
+        throw new APIError("BAD_REQUEST", { message: "Choose a different password" });
       if (["/update-user", "/sign-up/email"].includes(ctx.path) &&
           ctx.body?.image !== undefined)
         throw new APIError("BAD_REQUEST", { message: "Use the profile image uploader" });
+    }),
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/change-password" && ctx.context.returned?.user?.id) {
+        const userId = oid(ctx.context.returned.user.id);
+        await users.updateOne({ _id: userId, role: "operator", mustChangePassword: true },
+          { $set: { mustChangePassword: false } });
+      }
     }),
   },
   user: {
@@ -81,9 +92,20 @@ export const auth = betterAuth({
       },
       role: { type: "string", input: false, defaultValue: "customer" },
       active: { type: "boolean", input: false, defaultValue: true },
+      mustChangePassword: { type: "boolean", input: false, defaultValue: false },
     },
   },
   databaseHooks: {
+    session: {
+      create: {
+        before: async (session) => {
+          const user = oid(session.userId);
+          if (await users.findOne({ _id: user, active: false }) ||
+              await mongoose.models.Operator.exists({ user, active: false }))
+            throw new APIError("FORBIDDEN", { message: "Inactive account" });
+        },
+      },
+    },
     user: {
       update: {
         after: async (user) => {
@@ -96,7 +118,8 @@ export const auth = betterAuth({
       },
       create: {
         before: async (user) => ({
-          data: { ...user, role: roleContext.getStore() ?? "customer" },
+          data: { ...user, role: roleContext.getStore() ?? "customer",
+            mustChangePassword: roleContext.getStore() === "operator" },
         }),
       },
     },
@@ -160,13 +183,14 @@ export async function authenticate(req, res, next) {
   check(session, 401, "Session expired");
   const user = await users.findOne(
     { _id, active: true },
-    { projection: { role: 1 } },
+    { projection: { role: 1, mustChangePassword: 1 } },
   );
   check(
     user && ["customer", "operator", "admin"].includes(user.role),
     403,
     "Access denied",
   );
+  check(!user.mustChangePassword, 403, "Replace your temporary password first");
   if (user.role === "operator")
     check(
       await mongoose.models.Operator.exists({ user: _id, active: true }),

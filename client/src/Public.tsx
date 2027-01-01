@@ -195,7 +195,7 @@ export function Public({ section }: { section: string }) {
                     ? Milk
                     : Package;
                 return (
-                  <div className="panel" key={c._id}>
+                  <div className="panel scroll-mt-24" key={c._id} id={"category-"+c._id}>
                     {c.image && (
                       <Image
                         unoptimized

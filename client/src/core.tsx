@@ -8,10 +8,15 @@ export interface User {
   role: "admin" | "customer" | "operator";
   name: string;
   phone?: string;
+  mustChangePassword?: boolean;
   image?: string;
   email: string;
 }
 export type Row = {
+  phone?: string;
+  method?: string;
+  coverage?: Row[];
+  stats?: { assigned: number; completed: number; grams: number };
   description?: string;
   examples?: string[];
   image?: string;
@@ -38,6 +43,13 @@ export type Row = {
   discardedGrams: number;
 };
 export interface Pickup extends Row {
+  areaName?: string;
+  operatorName?: string;
+  preferredDate?: string;
+  timeSlot?: string;
+  instructions?: string;
+  collectedAt?: string;
+  collectionNotes?: string;
   address: string;
   area: string;
   operator: string;
@@ -49,6 +61,7 @@ export interface Pickup extends Row {
   estimatedFee: number;
   finalFee: number;
   items: {
+    processingStatus: "PENDING" | "PROCESSED";
     description?: string;
     image?: string;
     name: string;
@@ -118,6 +131,8 @@ export async function api<T = unknown>(
     clear();
     return api<T>(path, body, method, false);
   }
+  if (res.ok && res.headers.get("content-type")?.startsWith("image/jpeg"))
+    return (await res.blob()) as T;
   const data = await res.json().catch(() => null);
   if (!res.ok)
     throw new Error(

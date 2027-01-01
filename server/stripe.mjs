@@ -87,6 +87,7 @@ export async function settle(s) {
       customer: r.customer,
       operator: r.operator,
       amount: r.finalFee,
+      method: "Stripe card",
       paidAt: intent.latest_charge?.created
         ? new Date(intent.latest_charge.created * 1000)
         : new Date(),

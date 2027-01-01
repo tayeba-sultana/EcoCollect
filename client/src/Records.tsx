@@ -3,6 +3,8 @@ import { useState } from "react";
 import { RecordFilters } from "./RecordFilters";
 import { PhotoField, type Photo, usePhotoCleanup } from "./Photo";
 import Link from "next/link";
+import Image from "next/image";
+import { toast } from "sonner";
 import {
   type Page,
   type Pickup,
@@ -34,16 +36,19 @@ export function Records({
   kind,
   recent = false,
   request,
+  assigned,
 }: {
   kind: string;
   recent?: boolean;
   request?: string;
+  assigned?: string;
 }) {
   const user = useSession().data!.user,
     base = root(user),
     manage = ["categories", "areas", "operators", "centers"].includes(kind);
   const [page, go] = useState(1),
     [filters, setFilters] = useState<Record<string, string>>({}),
+    [details, inspect] = useState(""),
     [editing, edit] = useState<Row | null>();
   const { busy, run } = useAction();
   const params = new URLSearchParams({
@@ -54,12 +59,14 @@ export function Records({
   for (const [key, value] of Object.entries(filters))
     if (value.trim()) params.set(key, value.trim());
   if (request) params.set("request", request);
+  if (assigned) params.set("operator", assigned);
   const { data, error, mutate } = useData<Page<Pickup>>(
     "/" + kind + "?" + params.toString(),
     kind === "notifications" ? 20000 : 0,
   );
   const refresh = async () => {
     edit(undefined);
+    inspect("");
     await mutate();
   };
   const requests = kind === "requests",
@@ -67,7 +74,13 @@ export function Records({
   return (
     <section className="panel stack">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2>{recent ? "Recent requests" : title(kind)}</h2>
+        <h2>
+          {recent
+            ? "Recent requests"
+            : assigned
+              ? "Assigned requests"
+              : title(kind)}
+        </h2>
         {recent ? (
           <Link href={base + "/requests"} className="accent font-bold">
             View all →
@@ -96,7 +109,15 @@ export function Records({
           refresh={refresh}
         />
       )}
-      {!recent && !request && (
+      {details && (
+        <ManagementDetails
+          key={details}
+          kind={kind}
+          id={details}
+          close={() => inspect("")}
+        />
+      )}
+      {!recent && !request && !assigned && (
         <RecordFilters
           kind={kind}
           role={user.role}
@@ -130,6 +151,7 @@ export function Records({
                       : kind === "payments"
                         ? [
                             "Transaction / request",
+                            "Method",
                             "Status",
                             "Amount",
                             "Payment date",
@@ -157,7 +179,7 @@ export function Records({
                     className="accent font-bold"
                     href={base + "/requests/" + (requests ? r._id : r.request)}
                   >
-                    View →
+                    {kind === "payments" ? "View Details" : "View →"}
                   </Link>
                 );
                 return (
@@ -202,7 +224,22 @@ export function Records({
                         </td>
                         <td>{r.active ? "Active" : "Inactive"}</td>
                         <td>
-                          <button className="secondary" onClick={() => edit(r)}>
+                          <button
+                            className="secondary"
+                            onClick={() => {
+                              edit(undefined);
+                              inspect(r._id);
+                            }}
+                          >
+                            Details
+                          </button>{" "}
+                          <button
+                            className="secondary"
+                            onClick={() => {
+                              inspect("");
+                              edit(r);
+                            }}
+                          >
                             Edit
                           </button>{" "}
                           <button
@@ -219,8 +256,8 @@ export function Records({
                                 run(async () => {
                                   await api(
                                     "/" + kind + "/" + r._id,
-                                    r.active ? undefined : { active: true },
-                                    r.active ? "DELETE" : "PATCH",
+                                    { active: !r.active },
+                                    "PATCH",
                                   );
                                   await refresh();
                                 });
@@ -228,6 +265,41 @@ export function Records({
                           >
                             {r.active ? "Deactivate" : "Restore"}
                           </button>
+                          {kind !== "centers" && (
+                            <>
+                              {" "}
+                              <button
+                                className="secondary"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      "Delete " +
+                                        r.name +
+                                        " permanently if unused? Linked records will be deactivated instead.",
+                                    )
+                                  )
+                                    run(async () => {
+                                      const result = await api<{
+                                        deleted?: boolean;
+                                      }>(
+                                        "/" + kind + "/" + r._id,
+                                        undefined,
+                                        "DELETE",
+                                      );
+                                      await refresh();
+                                      toast.success(
+                                        result.deleted
+                                          ? "Deleted"
+                                          : "Linked record deactivated",
+                                      );
+                                    }, "");
+                                }}
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
                         </td>
                       </>
                     ) : kind === "notifications" ? (
@@ -261,6 +333,12 @@ export function Records({
                           {r.reference}
                           <br />#{r.request.slice(-7)}
                         </td>
+                        <td>
+                          {r.method ??
+                            (r.reference?.startsWith("pi_")
+                              ? "Stripe"
+                              : "Not recorded")}
+                        </td>
                         <td>{title(r.paymentStatus)}</td>
                         <td>{money(r.amount)}</td>
                         <td>{date(r.paidAt ?? r.createdAt)}</td>
@@ -269,7 +347,7 @@ export function Records({
                     ) : (
                       <>
                         <td>{r.categoryName}</td>
-                        <td>{title(r.processingStatus)}</td>
+                        <td>{r.processingStatus}</td>
                         <td>
                           {r.actualGrams == null ? "—" : r.actualGrams + " g"}
                         </td>
@@ -298,6 +376,68 @@ export function Records({
     </section>
   );
 }
+function ManagementDetails({
+  kind,
+  id,
+  close,
+}: {
+  kind: string;
+  id: string;
+  close: () => void;
+}) {
+  const { data: row, error } = useData<Pickup>("/" + kind + "/" + id);
+  return (
+    <div className="soft stack p-4 rounded-xl min-w-0">
+      <button className="secondary justify-self-start" onClick={close}>
+        Close details
+      </button>
+      {!row ? (
+        <State error={error} />
+      ) : (
+        <>
+          <h3>
+            {row.name} · {row.active ? "Active" : "Inactive"}
+          </h3>
+          <p>Created {date(row.createdAt)}</p>
+          {row.image && (
+            <Image
+              unoptimized
+              src={row.image}
+              alt={row.name}
+              width={160}
+              height={100}
+            />
+          )}
+          {row.address && <p>{row.address}</p>}
+          {kind === "categories" && (
+            <>
+              <strong>{money(row.pricePerKg)} / kg</strong>
+              <p className="break-words">{row.description}</p>
+              <p>
+                Accepted items · {row.examples?.join(", ") || "None listed"}
+              </p>
+            </>
+          )}
+          {row.stats && (
+            <>
+              <p>
+                {row.email} · {row.phone || "Phone not provided"}
+              </p>
+              <p>
+                Service areas · {row.coverage?.map((a) => a.name).join(", ")}
+              </p>
+              <p>
+                {row.stats.assigned} assigned · {row.stats.completed} completed
+                · {row.stats.grams / 1000} kg collected
+              </p>
+              <Records kind="requests" assigned={row.user} />
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 function Editor({
   kind,
   row,
@@ -321,7 +461,19 @@ function Editor({
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         const input: Record<string, unknown> = Object.fromEntries(fd);
-        if (operator) input.areas = fd.getAll("areas");
+        if (operator) {
+          const active =
+            catalog.data?.areas.filter((a) => row?.areas.includes(a._id)) ?? [];
+          const selected = fd.getAll("areas");
+          if (
+            !row ||
+            active.length !== selected.length ||
+            active.some((a) => !selected.includes(a._id))
+          )
+            input.areas = selected;
+          else delete input.areas;
+          if (!input.phone) delete input.phone;
+        }
         const form = new FormData();
         if (kind === "categories") {
           input.pricePerKg = Math.round(Number(input.pricePerKg) * 100);
@@ -343,18 +495,10 @@ function Editor({
         });
       }}
     >
-      {(!row || !operator) && (
-        <label>
-          Name
-          <input
-            defaultValue={row?.name}
-            name="name"
-            required
-            minLength={2}
-            maxLength={100}
-          />
-        </label>
-      )}
+      <label>
+        Name
+        <input defaultValue={row?.name} name="name" required minLength={2} maxLength={100} />
+      </label>
       {kind === "categories" && (
         <fieldset disabled={busy} className="stack">
           <label>
@@ -417,14 +561,28 @@ function Editor({
       )}
       {operator && (
         <>
+          <label>
+            Email
+            <input
+              required
+              type="email"
+              name="email"
+              defaultValue={row?.email}
+            />
+          </label>
+          <label>
+            Phone
+            <input
+              type="tel"
+              name="phone"
+              pattern="[+]?[0-9]{7,15}"
+              defaultValue={row?.phone}
+            />
+          </label>
           {!row && (
             <>
               <label>
-                Email
-                <input required type="email" name="email" />
-              </label>
-              <label>
-                Initial password
+                Temporary password (change required on first sign-in)
                 <input
                   required
                   name="password"

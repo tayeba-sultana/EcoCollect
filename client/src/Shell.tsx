@@ -5,13 +5,23 @@ import { useState, type ReactNode } from "react";
 import Image from "next/image";
 import { Leaf, Menu, X, MessageCircle, Send, ChevronDown } from "lucide-react";
 import { Toaster } from "sonner";
-import { api, useSession, root, home, clear, useAction } from "./core";
+import {
+  api,
+  useSession,
+  root,
+  home,
+  clear,
+  useAction,
+  useData,
+  type Catalog,
+} from "./core";
 const links = [
   ["/", "Home"],
   ["/services", "Services"],
   ["/waste-categories", "Waste categories"],
   ["/about", "About us"],
   ["/#faq", "FAQ"],
+  ["/#contact", "Contact"],
 ];
 function Brand() {
   return (
@@ -34,6 +44,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const [open, set] = useState(false),
     { run } = useAction();
   const dashboard = /^\/(admin|dashboard|operator)(\/|$)/.test(path);
+  const catalog = useData<Catalog>(dashboard ? null : "/public");
   return (
     <>
       <Toaster richColors position="top-center" />
@@ -53,6 +64,13 @@ export default function Shell({ children }: { children: ReactNode }) {
                 {label}
               </Link>
             ))}
+            {user ? (
+              <Link href={home(user)}>Dashboard</Link>
+            ) : (
+              <Link className="sm:hidden!" href="/register">
+                Register
+              </Link>
+            )}
           </nav>
           <div className="flex items-center gap-3">
             {isLoading ? (
@@ -104,6 +122,7 @@ export default function Shell({ children }: { children: ReactNode }) {
             )}
             <button
               aria-label="Toggle menu"
+              aria-expanded={open}
               className="lg:hidden"
               onClick={() => set(!open)}
             >
@@ -128,11 +147,32 @@ export default function Shell({ children }: { children: ReactNode }) {
                   {label}
                 </Link>
               ))}
+              {catalog.data?.categories.map((c) => (
+                <Link key={c._id} href={"/waste-categories#category-" + c._id}>
+                  {c.name}
+                </Link>
+              ))}
             </div>
             <div className="grid gap-2 content-start">
               <Link href="/privacy">Privacy policy</Link>
               <Link href="/terms">Terms of use</Link>
               <Link href={user ? home(user) : "/login"}>My account</Link>
+              <div id="contact">
+                <strong>Demo contact</strong>
+                <p>
+                  <a href="mailto:hello@ecocollect.example">
+                    hello@ecocollect.example
+                  </a>
+                </p>
+                <p>Social platforms (demo)</p>
+                <a href="https://www.facebook.com/" rel="noreferrer">
+                  Facebook
+                </a>
+                {" · "}
+                <a href="https://www.instagram.com/" rel="noreferrer">
+                  Instagram
+                </a>
+              </div>
             </div>
           </div>
           <div className="wrap mt-10 border-t border-white/20 pt-5">

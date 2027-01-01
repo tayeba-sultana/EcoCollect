@@ -202,11 +202,10 @@ export function RecordFilters({
         <>
           {catalog("category", "categories", "Waste category")}
           {catalog("center", "centers", "Recycling center")}
-          {select(
-            "processingStatus",
-            "Processing status",
-            statuses(["PARTIAL", "PROCESSED", "UNKNOWN"]),
-          )}
+          {select("processingStatus", "Processing status", [
+            ["PENDING", "PENDING"],
+            ["PROCESSED", "PROCESSED"],
+          ])}
         </>
       )}
       {select("sort", "Sort by", available, available[0][0])}
