@@ -43,6 +43,7 @@ export function Records({
   const [page, go] = useState(1),
     [q, search] = useState(""),
     [filter, choose] = useState(""),
+    [payment, setPayment] = useState(""),
     [sort, order] = useState("createdAt:desc"),
     [editing, edit] = useState<Row | null>();
   const { busy, run } = useAction();
@@ -55,6 +56,7 @@ export function Records({
   });
   if (q.trim()) params.set("q", q.trim());
   if (filter) params.set(manage ? "active" : "status", filter);
+  if (payment) params.set("paymentStatus", payment);
   if (request) params.set("request", request);
   const { data, error, mutate } = useData<Page<Pickup>>(
     "/" + kind + "?" + params.toString(),
@@ -141,6 +143,21 @@ export function Records({
               )}
             </select>
           )}
+          {requests && user.role === "admin" && (
+            <select
+              aria-label="Payment status"
+              value={payment}
+              onChange={(e) => {
+                setPayment(e.target.value);
+                go(1);
+              }}
+            >
+              <option value="">All payment statuses</option>
+              {["UNPAID", "PENDING", "PAID", "FAILED"].map((value) => (
+                <option key={value} value={value}>{title(value)}</option>
+              ))}
+            </select>
+          )}
           <select
             aria-label="Sort"
             value={sort}
@@ -169,7 +186,7 @@ export function Records({
             <thead>
               <tr>
                 {(requests
-                  ? ["Pickup", "Status", "Fee", ""]
+                  ? ["Pickup", "Request status", "Payment status", "Fee", ""]
                   : manage
                     ? ["Name", "Details", "Status", ""]
                     : kind === "notifications"
@@ -203,6 +220,9 @@ export function Records({
                         </td>
                         <td>
                           <span className="badgeEco">{title(r.status)}</span>
+                        </td>
+                        <td>
+                          <span className="badgeEco">{title(r.paymentStatus)}</span>
                         </td>
                         <td>
                           {money(r.finalFee ?? r.estimatedFee)}

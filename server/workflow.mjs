@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { z } from "zod";
 import { Router } from "express";
+import { resolvePaymentStatus } from "./payment-status.mjs";
 import { allow, scope, users } from "./auth.mjs";
 import {
   Request,
@@ -89,6 +90,9 @@ async function owned(req, session) {
     ...scope(req.actor),
   }).session(session);
   check(request, 404, "Request not found");
+  await resolvePaymentStatus(request, session);
+  if (request.status === "PAID")
+    check(request.paymentStatus === "PAID", 409, "Verified payment required");
   return request;
 }
 const extra = {

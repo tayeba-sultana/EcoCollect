@@ -33,6 +33,7 @@ export interface Pickup extends Row {
   area: string;
   operator: string;
   status: string;
+  paymentStatus: "UNPAID" | "PENDING" | "PAID" | "FAILED";
   scheduledAt: string;
   reason: string;
   proof: string;

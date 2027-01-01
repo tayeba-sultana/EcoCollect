@@ -9,6 +9,7 @@ import {
   Request,
   Notification,
   Payment,
+  paymentStatuses,
   Recycling,
 } from "./models.mjs";
 import { authenticate, allow, scope, provision, users, oid } from "./auth.mjs";
@@ -17,6 +18,7 @@ import { workflow } from "./workflow.mjs";
 export const api = Router();
 import { publicApi, proof } from "./services.mjs";
 import { checkout } from "./stripe.mjs";
+import { legacyIds, resolvePaymentStatus } from "./payment-status.mjs";
 api.use(publicApi);
 api.use(authenticate);
 api.use(checkout, proof);
@@ -50,6 +52,12 @@ function browse(path, Model, access, search, filters = {}, sorts = []) {
       where.$or = search.map((key) => ({ [key]: pattern }));
       if (id.safeParse(q).success) where.$or.push({ _id: q });
     }
+    if (Model === Request && where.paymentStatus) {
+      const { paymentStatus } = where;
+      delete where.paymentStatus;
+      const ids = await legacyIds(where, paymentStatus);
+      where.$and = [{ $or: [{ paymentStatus }, { paymentStatus: null, _id: { $in: ids } }] }];
+    }
     const [data, total] = await Promise.all([
       Model.find(
         where,
@@ -61,6 +69,8 @@ function browse(path, Model, access, search, filters = {}, sorts = []) {
         .lean(),
       Model.countDocuments(where),
     ]);
+    if (Model === Request)
+      await Promise.all(data.map((r) => resolvePaymentStatus(r)));
     res.json({ data, total, page, limit });
   });
   api.get("/" + path + "/:id", async (req, res) => {
@@ -69,6 +79,7 @@ function browse(path, Model, access, search, filters = {}, sorts = []) {
       Model === Customer ? "name email active createdAt" : undefined,
     );
     check(item, 404, "Not found");
+    if (Model === Request) await resolvePaymentStatus(item);
     res.json(item);
   });
 }
@@ -192,6 +203,7 @@ browse(
   ["address", "items.name"],
   {
     status: z.enum(Object.keys(transitions)),
+    paymentStatus: z.enum(paymentStatuses),
     area: id,
     operator: id,
     customer: id,

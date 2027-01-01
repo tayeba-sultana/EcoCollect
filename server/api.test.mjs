@@ -22,7 +22,8 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   const origin = "http://localhost:3000";
   Object.assign(process.env, {
     NODE_ENV: "test",
-    STRIPE_SECRET_KEY: "",
+    STRIPE_SECRET_KEY: "sk_test_mock",
+    STRIPE_WEBHOOK_SECRET: "whsec_mock",
     GEMINI_API_KEY: "",
     MONGODB_URI: rs.getUri("test"),
     BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
@@ -130,6 +131,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   const create = () =>
     call("/api/requests", customer, { area, items, address: "House 1" }, 201);
   const request = await create();
+  assert.equal(request.paymentStatus, "UNPAID");
   assert.equal(request.estimatedFee, 1500);
   const path = "/api/requests/" + request._id;
   await call(path, other, undefined, 404);
@@ -156,17 +158,82 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   assert.equal(billed.finalFee, 750);
   await change(customer, "PAID", { reference: "cash-1" }, 403);
   await change(admin, "PAID", { reference: "cash-1" }, 403);
-  await call(path + "/checkout", customer, {}, 503);
+  assert.equal(billed.paymentStatus, "UNPAID");
   await call(path + "/checkout", other, {}, 404);
   await call("/api/public");
   await call("/api/chat", null, {}, 503);
   // Exercise the settlement boundary using an isolated transaction fixture.
-  const { settle } = await import("./stripe.mjs");
+  const { settle, stripe } = await import("./stripe.mjs");
   const { Request, Payment } = await import("./models.mjs");
-  const sessionId = randomBytes(12).toString("hex");
-  await Request.updateOne({ _id: request._id }, { checkoutId: sessionId });
+  const { backfill } = await import("./payment-status.mjs");
+  let current;
+  const sessions = stripe.checkout.sessions;
+  t.mock.method(sessions, "create", async (input) => {
+    current = {
+      id: randomBytes(12).toString("hex"),
+      metadata: input.metadata,
+      currency: input.line_items[0].price_data.currency,
+      amount_total: input.line_items[0].price_data.unit_amount,
+      status: "open", payment_status: "unpaid", livemode: false,
+      mode: "payment", url: "https://example.invalid/checkout",
+      payment_intent: "pi_mock",
+    };
+    return current;
+  });
+  t.mock.method(sessions, "retrieve", async (id) => {
+    assert.equal(id, current.id);
+    return current;
+  });
+  async function event(type, object, valid = true) {
+    const payload = JSON.stringify({
+      id: randomBytes(12).toString("hex"), type, livemode: false, data: { object },
+    });
+    const signature = stripe.webhooks.generateTestHeaderString({
+      payload, secret: process.env.STRIPE_WEBHOOK_SECRET,
+    });
+    const response = await fetch(base + "/api/stripe/webhook", {
+      method: "POST", body: payload,
+      headers: { "content-type": "application/json", "stripe-signature": valid ? signature : "bad" },
+    });
+    assert.equal(response.status, valid ? 200 : 400);
+  }
+  const start = () => call(path + "/checkout", customer, {});
+  const read = () => call(path, customer);
+  const filter = (value) => call("/api/requests?paymentStatus=" + value, admin);
+  await call(path + "/status", operator, { status: "PAID", paymentStatus: "PAID" }, 403, "PATCH");
+  await start();
+  assert.equal((await read()).paymentStatus, "PENDING");
+  assert.equal((await filter("PENDING")).total, 1);
+  assert.equal((await filter("PAID")).total, 0);
+  // Leaving Checkout via the cancel URL is not evidence of settlement.
+  assert.equal((await call(path + "/verify", customer, { paymentStatus: "PAID" })).paid, false);
+  await start();
+  assert.equal(sessions.create.mock.callCount(), 1);
+  const failed = { id: current.payment_intent, metadata: current.metadata };
+  await event("payment_intent.payment_failed", failed, false);
+  assert.equal((await read()).paymentStatus, "PENDING");
+  await event("payment_intent.payment_failed", failed);
+  assert.equal((await read()).paymentStatus, "FAILED");
+  await start();
+  assert.equal((await read()).paymentStatus, "PENDING");
+  current.status = "expired";
+  const expired = current;
+  await event("checkout.session.expired", expired);
+  assert.equal((await read()).paymentStatus, "FAILED");
+  await start();
+  assert.notEqual(current.id, expired.id);
+  await event("checkout.session.expired", expired);
+  assert.equal((await read()).paymentStatus, "PENDING");
+  const previousId = current.id;
+  current.status = "complete";
+  current.payment_intent = { status: "requires_payment_method" };
+  await event("checkout.session.async_payment_failed", current);
+  assert.equal((await read()).paymentStatus, "FAILED");
+  await start();
+  assert.notEqual(current.id, previousId);
+  assert.equal((await read()).paymentStatus, "PENDING");
   const session = {
-    id: sessionId,
+    id: current.id,
     livemode: false,
     mode: "payment",
     metadata: { request: request._id, customer: request.customer },
@@ -175,7 +242,7 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     currency: "bdt",
     amount_total: billed.finalFee,
     payment_intent: {
-      id: randomBytes(16).toString("hex"),
+      id: "pi_" + randomBytes(16).toString("hex"),
       amount_received: billed.finalFee,
       currency: "bdt",
       status: "succeeded",
@@ -186,8 +253,12 @@ test("authenticated collection lifecycle and authorization", async (t) => {
   await assert.rejects(settle({ ...session, amount_total: 1 }));
   assert.equal(await settle({ ...session, payment_status: "unpaid" }), false);
   assert.equal(await Payment.countDocuments(), 0);
-  await settle(session);
-  await settle(session);
+  current = session;
+  await event("checkout.session.completed", session);
+  assert.equal((await call(path + "/verify", customer, {})).paid, true);
+  await event("checkout.session.expired", session);
+  assert.equal((await read()).status, "PAID");
+  assert.equal((await read()).paymentStatus, "PAID");
   assert.equal(await Payment.countDocuments(), 1);
   await change(operator, "COMPLETED", {}, 409);
   const recycle = { category: cats[0]._id, center, grams: 300 };
@@ -205,7 +276,26 @@ test("authenticated collection lifecycle and authorization", async (t) => {
     { ...recycle, category: cats[1]._id, grams: 500 },
     201,
   );
-  await change(operator, "COMPLETED");
+  const unset = () => Request.collection.updateOne(
+    { _id: new mongoose.Types.ObjectId(request._id) }, { $unset: { paymentStatus: "" } },
+  );
+  await unset();
+  assert.equal((await read()).paymentStatus, "PAID");
+  assert.equal((await filter("PAID")).total, 1);
+  assert.equal((await change(operator, "COMPLETED")).paymentStatus, "PAID");
+  await unset();
+  assert.equal((await backfill()).updated, 0);
+  assert.equal((await backfill(true)).updated, 1);
+  assert.equal((await backfill(true)).updated, 0);
+  assert.equal((await read()).paymentStatus, "PAID");
+  const legacy = await create();
+  const legacyId = new mongoose.Types.ObjectId(legacy._id);
+  await Request.collection.updateOne(
+    { _id: legacyId }, { $unset: { paymentStatus: "" }, $set: { status: "COMPLETED" } },
+  );
+  assert.equal((await call("/api/requests/" + legacy._id, customer)).paymentStatus, "UNPAID");
+  assert.equal((await backfill()).review, 1);
+  assert.equal((await filter("PAID")).total, 1);
   for (const token of [admin, customer, operator])
     assert.equal((await call("/api/dashboard", token)).payments.total, 750);
   assert.equal((await call("/api/payments", other)).total, 0);

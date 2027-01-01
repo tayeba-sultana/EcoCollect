@@ -7,6 +7,7 @@ import { z } from "zod";
 import { allow } from "./auth.mjs";
 import { Category, Request, Recycling, Area } from "./models.mjs";
 import { check, id } from "./domain.mjs";
+import { resolvePaymentStatus } from "./payment-status.mjs";
 export const publicApi = Router();
 publicApi.get("/public", async (req, res) => {
   const [categories, areas, completed, weights] = await Promise.all([
@@ -128,6 +129,7 @@ proof.post(
     ).catch(() => null);
     check(result?.secure_url, 502, "Cloudinary upload failed");
     r.proof = result.secure_url;
+    await resolvePaymentStatus(r);
     await r.save();
     res.json({ proof: r.proof });
   },

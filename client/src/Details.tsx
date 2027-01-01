@@ -73,7 +73,10 @@ export function Details() {
     <div className="stack">
       <Link href={root(user) + "/requests"}>← All requests</Link>
       <section className="panel">
-        <div className="badgeEco">{title(status)}</div>
+        <div className="flex flex-wrap gap-2">
+          <span className="badgeEco">Request · {title(status)}</span>
+          <span className="badgeEco">Payment · {title(r.paymentStatus)}</span>
+        </div>
         <h1 className="mt-4">Pickup #{id.slice(-7)}</h1>
         <strong>{r.address}</strong>
         <p>
@@ -139,7 +142,7 @@ export function Details() {
         {checkout && <p>{checkout}</p>}
       </section>
       <fieldset className="stack" disabled={busy}>
-        {customer && status === "AWAITING_PAYMENT" && (
+        {customer && status === "AWAITING_PAYMENT" && r.paymentStatus !== "PAID" && (
           <div className="panel">
             <p>Stripe test checkout only. Use sandbox payment details.</p>
             <button
@@ -160,7 +163,8 @@ export function Details() {
                 }, "")
               }
             >
-              Pay now · {money(r.finalFee)}
+              {r.paymentStatus === "FAILED" ? "Retry payment" :
+                r.paymentStatus === "PENDING" ? "Resume checkout" : "Pay now"} · {money(r.finalFee)}
             </button>
           </div>
         )}

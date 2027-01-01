@@ -32,6 +32,7 @@ export const Operator = model("Operator", {
   areas: [O],
   active: { type: Boolean, default: true },
 });
+export const paymentStatuses = ["UNPAID", "PENDING", "PAID", "FAILED"];
 export const Request = model(
   "CollectionRequest",
   {
@@ -43,6 +44,14 @@ export const Request = model(
       type: String,
       enum: Object.keys(transitions),
       default: "REQUESTED",
+    },
+    paymentStatus: {
+      type: String,
+      enum: paymentStatuses,
+      required: true,
+      default: function () {
+        return this.isNew ? "UNPAID" : undefined;
+      },
     },
     items: [
       {
