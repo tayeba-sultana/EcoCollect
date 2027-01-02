@@ -124,7 +124,6 @@ checkout.post("/requests/:id/checkout", allow("customer"), async (req, res) => {
   const s = old?.status === "open" ? old : await sessions.create(
     {
       mode: "payment",
-      payment_method_types: ["card"],
       metadata,
       payment_intent_data: { metadata },
       line_items: [
