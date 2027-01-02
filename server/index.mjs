@@ -40,6 +40,11 @@ app.use(
 app.all("/api/auth/*path", toNodeHandler(auth));
 app.use("/api", express.json({ limit: "32kb" }), api);
 app.use((req, res) => res.status(404).json({ error: "Not found" }));
+function stripeLogValue(value, pattern) {
+  return typeof value === "string" && value.length <= 128 && pattern.test(value)
+    ? value
+    : undefined;
+}
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err instanceof z.ZodError)
@@ -47,13 +52,21 @@ app.use((err, req, res, next) => {
       error: "Validation failed",
       issues: err.issues.map(({ path, message }) => ({ path, message })),
     });
-  if (err.type?.startsWith?.("Stripe"))
+  if (err.type?.startsWith?.("Stripe")) {
+    console.error("Stripe request failed", {
+      type: stripeLogValue(err.type, /^[A-Za-z0-9_.-]+$/),
+      code: stripeLogValue(err.code, /^[A-Za-z0-9_.-]+$/),
+      param: stripeLogValue(err.param, /^[A-Za-z0-9_.[\]-]+$/),
+      httpStatus: Number.isInteger(err.statusCode) ? err.statusCode : undefined,
+      requestId: stripeLogValue(err.requestId, /^[A-Za-z0-9_.-]+$/),
+    });
     return res
       .status(502)
       .json({
         error:
           "Stripe test checkout failed. Check the amount and sandbox configuration.",
       });
+  }
   if (err.http) return res.status(err.http).json({ error: err.message });
   if (err.code === 11000 || err.name === "VersionError")
     return res.status(409).json({ error: "Duplicate or conflicting record" });
